@@ -1049,6 +1049,7 @@ func (g *gen) emitForIn(st *ir.ForIn) error {
 		g.w("for _, _r" + tmp + " := range []rune(" + it + ") {")
 		g.indent++
 		g.w(name + " := string(_r" + tmp + ")")
+		g.w("_ = " + name)
 
 		if err := g.emitBlock(st.Body); err != nil {
 			return err
@@ -1075,6 +1076,8 @@ func (g *gen) emitForIn(st *ir.ForIn) error {
 // emitBlockTyped 开块并预置一个绑定（局部信息已入 IR，无需作用域表）.
 func (g *gen) emitBlockTyped(stmts []ir.Stmt, v *ir.Local) error {
 	g.indent++
+	// 循环变量同局部绑定：lang-go 允许不使用，Go 不允许
+	g.w("_ = " + v.Name)
 	err := g.emitBody(stmts)
 	g.indent--
 

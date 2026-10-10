@@ -73,6 +73,46 @@ func TestParseManifest受限子集拒绝(t *testing.T) {
 	}
 }
 
+// lang-go 不要求循环变量被使用；→Go 产物也必须能编译（数组、字符串、映射三种迭代）。
+func TestForInUnusedLoopVariable(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	src := `fn main() {
+    var n = 0
+    for y in [1, 2] {
+        n = n + 1
+    }
+    for c in "ab" {
+        n = n + 1
+    }
+    let m = {"a": 1, "b": 2}
+    for k in m {
+        n = n + 1
+    }
+    println(n)
+}
+`
+
+	manifest := `name: for-in-unused-loop-variable
+category: statements
+expect:
+  exitCode: 0
+  stdout: |
+    6
+  stderr: ""
+`
+	for name, text := range map[string]string{"main.lang-go": src, "case.yaml": manifest} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if r := RunCase(dir); !r.OK {
+		t.Fatalf("未使用的循环变量不应让任何执行路径失败: %s", r.Note)
+	}
+}
+
 // CTRL-WHILE-002：break 只退出最近的循环，后续语句与外层迭代仍须执行。
 func TestWhileBreakKeepsOuterLoopRunning(t *testing.T) {
 	t.Parallel()

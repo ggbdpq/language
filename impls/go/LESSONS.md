@@ -6,6 +6,8 @@
 
 ## 活跃教训
 
+- 规则：→Go 产物里凡是 lang-go 允许不使用的绑定（局部 `let`、`for-in` 循环变量），都要紧跟一行 `_ = name`。为什么：Go 把未使用的局部当编译错误，解释器两路照常运行，四路验收只在编译这一路失败。证据：`internal/conformance/runner_test.go:TestForInUnusedLoopVariable`；旧代码 go build 报 `declared and not used: y`、`c`、`k`（数组、字符串、映射三种迭代各一）。修复放在所有循环体共用的 `emitBlockTyped`，字符串分支自声明变量另补一行。Seen 1×（2026-10-10）。
+
 - 规则：循环只消费本层 `break`，向外传播 `return`；IR 输出必须参与期望值比较。为什么：泄漏 `break` 会提前退出外层循环，吞掉 `return` 会继续执行函数；只运行 IR 或检查稳定性会漏掉稳定的错误结果。证据：仅用 Go overlay 将 `internal/irinterp/irinterp.go` 还原到修复前，运行 `go test ./internal/conformance -run 'TestConformanceSuite|TestWhileBreak' -count=1 -v`：`TestWhileBreakKeepsOuterLoopRunning` 期望 `1\n2\nafter\n`，实际 `after\n`；`generics/generic-option-chain` 期望 `Some(2)\nNone\n`，实际 `None\nNone\n`。Seen 1×（2026-10-10）。
 
 - 规则：输出设备错误必须从 `Run` 返回。为什么：忽略 `fmt.Fprint/Fprintln` 的错误会把输出失败报告成运行成功。证据：`internal/irinterp/irinterp_test.go:TestRunPropagatesOutputError`；旧代码 `print` / `println` 均报 `Run() error = <nil>, want output unavailable`。Seen 1×（2026-10-10）。
