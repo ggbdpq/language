@@ -114,7 +114,7 @@ pub fn json_float(f: f64) -> Result<String, JsonError> {
         )));
     }
     let a = f.abs();
-    let body = if a != 0.0 && (a < 1e-6 || a >= 1e21) {
+    let body = if a != 0.0 && !(1e-6..1e21).contains(&a) {
         let (digits, exp) = crate::fmt::shortest_digits(a);
         let mut mant = String::with_capacity(digits.len() + 1);
         mant.push_str(&digits[..1]);

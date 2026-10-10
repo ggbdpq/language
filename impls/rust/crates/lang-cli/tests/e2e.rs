@@ -425,7 +425,7 @@ fn inspect_symbols_json_canonical_order() {
     assert_eq!(ids, sorted, "SymbolId 升序 = canonical 序");
     assert!(
         syms.iter()
-            .all(|s| s["kind"].as_str() != Some("constructor") || true)
+            .all(|s| s["kind"].as_str() != Some("constructor"))
     );
     let names: Vec<&str> = syms.iter().filter_map(|s| s["name"].as_str()).collect();
     assert!(names.contains(&"add"));
