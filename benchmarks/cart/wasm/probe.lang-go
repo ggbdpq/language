@@ -1,0 +1,22 @@
+struct Fee {
+    cents: int
+    units: int
+}
+fn sum(rows: [Fee]): Result[int, error] {
+    var total = 0
+    for r in rows {
+        if r.units == 0 { continue }
+        if r.cents == 0 { break }
+        if r.units < 0 { return Err(err("数量无效")) }
+        total += r.cents * r.units
+    }
+    return Ok(total)
+}
+fn invoice(rows: [Fee]): Result[int, error] {
+    let amount = sum(rows)?
+    return Ok(amount - 1)
+}
+fn equal(x: bool, y: bool): bool => x == y
+fn echo(rows: [Fee]): [Fee] => rows
+fn invalid(r: Fee): bool => r.cents < 2 || r.cents > 7 || r.units < 0 || r.units > 42
+fn different(a: Fee, b: Fee): bool => a.cents < 2 || b.cents > 7

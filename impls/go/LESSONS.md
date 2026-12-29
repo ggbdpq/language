@@ -6,6 +6,8 @@
 
 ## 活跃教训
 
+- 新增 Wasm 复合类型要同时验证函数签名和宿主调用。旧生成器在 `[Line]` 参数处直接失败。只检查生成成功又会漏掉错误地址与负数成功值混淆。见 `TestCompile/结构体切片与结果`、`benchmarks/cart/wasm/probe.mjs`。Seen 1×（2026-12-29）。
+
 - 数组元素的字段赋值要先保存容器、索引和元素副本，求右值后按原索引回写。旧 Go 产物重复调用索引函数，`items[i].qty += 1` 无法编译。右值追加元素或修改其他字段时，IR 和 JS 又会改变原副本。左右两侧都要保留字段类型，才能把 `None` 写入 `Option[int]`。见 `TestValueProperties`。Seen 1×（2026-12-29）。
 
 - 条件表达式作为管道输入时也要保留括号。`(if true { 3 } else { 5 }) |> println` 去掉括号后会被读成 if 语句，在 `|>` 处解析失败。见 `FuzzPipeline`。Wasm 仅在两臂为常量或局部变量时使用 `select`，避免提前计算未选择分支的除法。见 `TestCLIWebAssembly`。Seen 1×（2026-12-29）。

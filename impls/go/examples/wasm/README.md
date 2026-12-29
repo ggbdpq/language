@@ -10,7 +10,7 @@ Set-Location -LiteralPath examples/wasm
 node -e "const m = new WebAssembly.Module(require('node:fs').readFileSync('out/main.wasm')); console.log(new WebAssembly.Instance(m).exports.fib(50n))"
 ```
 
-预期输出 `12586269025n`。生成的模块没有导入、线性内存和启动函数。所有顶层函数都按原名导出，宿主选择调用哪一个。即使定义了 `main`，实例化时也不会自动执行。
+预期输出 `12586269025n`。这个标量示例生成的模块没有导入、线性内存和启动函数。所有顶层函数都按原名导出，宿主选择调用哪一个。即使定义了 `main`，实例化时也不会自动执行。
 
 | lang-go | Wasm | JavaScript |
 |---|---|---|
@@ -21,7 +21,7 @@ node -e "const m = new WebAssembly.Module(require('node:fs').readFileSync('out/m
 
 ## 编译器检查什么
 
-Go 参考实现的实验性目标支持局部绑定、赋值、算术、比较、短路、分支、`while`、`for i in lo..hi`、循环跳转和顶层函数间的直接调用。移位量限 0 到 63 的整数字面量。涉及全局绑定、字符串、容器、方法、闭包、泛型、外部调用、打印或并发时，编译器会拒绝生成模块。
+Go 参考实现的实验性目标支持局部绑定、赋值、算术、比较、短路、分支、`while`、`for i in lo..hi`、循环跳转和顶层函数间的直接调用。移位量限 0 到 63 的整数字面量。另外支持整数记录、只读记录数组、错误字符串常量和 `Result[int, error]`，见[复合值接口](../../../../specs/wasm.md)与[五套编译器的购物车实测](../../../../benchmarks/cart/wasm/README.md)。全局绑定、通用字符串、映射、方法、闭包、泛型、外部调用、打印和并发仍超出本阶段范围。
 
 整数和浮点除法、整数取模、`/=` 都要求编译器能证明除数非零。比如 `gcd` 的 `while y != 0` 让循环体里的 `x % y` 成立。也可以用提前返回处理零值。
 

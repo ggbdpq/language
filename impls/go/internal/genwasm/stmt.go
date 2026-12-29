@@ -2,6 +2,7 @@ package genwasm
 
 import (
 	"lang-go/internal/ir"
+	"lang-go/internal/types"
 	"maps"
 )
 
@@ -55,7 +56,11 @@ func (f *function) stmt(s ir.Stmt, depth int) bool {
 		f.emit(end, br, 0, end, end)
 		f.known = f.known.invariant()
 	case *ir.ForIn:
-		f.forRange(st)
+		if st.Iter.Typ().Kind == types.KSlice {
+			f.forRows(st)
+		} else {
+			f.forRange(st)
+		}
 	case *ir.Break, *ir.Continue:
 		if depth < 0 {
 			f.fail("循环外的跳转")
@@ -101,6 +106,11 @@ func (f *function) discard(x ir.Expr) {
 	}
 
 	f.expr(x)
+
+	if isResult(x.Typ()) {
+		f.emit(0x1a)
+	}
+
 	f.emit(0x1a)
 }
 

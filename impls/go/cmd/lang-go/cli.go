@@ -132,7 +132,7 @@ func usage() {
   lang-go fmt        就地格式化当前目录 .lang-go
   lang-go build      语义检查后写 out/main.go（build js 写 out/main.mjs）
   lang-go build wasm [--no-opt]
-                     检查纯函数与除数，直接写 out/main.wasm（--no-opt 关闭递推优化）
+                     检查纯函数与除数，直接写 out/main.wasm（--no-opt 关闭优化）
   lang-go bind       生成 extern "go" 声明草案（bind.d/）
   lang-go version    版本
 

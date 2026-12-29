@@ -11,6 +11,7 @@ mod load;
 mod out;
 mod refactor;
 mod verify;
+mod wasm;
 
 pub use commands::CollectSink;
 
@@ -24,7 +25,7 @@ pub fn version_line() -> String {
 
 /// 用法文本（stdout/stderr 共用）。
 pub fn usage() -> String {
-    "lang-rs 工具链\n\n用法: lang-cli <命令> [参数]\n\n命令:\n  run [dir]                装载目录并执行（目录即包，默认当前目录）\n  check [dir] [--json]     语义检查（稳定诊断码；有诊断 exit 1）\n  test [dir]               执行 *_test.lang-go 里的 test* 函数（前缀、无参）\n  fmt [dir]                就地格式化目录内 .lang-go（幂等）\n  build [go|js] [dir]      编译并写 out/main.go 或 out/main.mjs\n  verify [dir] [--json]    九段全管线验证（parse→…→differential）\n  inspect symbols|refs|type|effects|callers|callees|impact [dir] [--json]\n                           语义查询（SymbolId/graph 事实面）\n  dump ast|hir|ir [dir]    编译器内部树调试输出（确定性）\n  refactor rename|organize-imports|safe-remove [--symbol N] [--to NAME] [--apply] [--json]\n                           语义级重构（默认 dry-run，--apply 落盘 + 验证闭环）\n  version, --version, -V   打印版本\n  help, --help, -h         打印本帮助\n"
+    "lang-rs 工具链\n\n用法: lang-cli <命令> [参数]\n\n命令:\n  run [dir]                装载目录并执行（目录即包，默认当前目录）\n  check [dir] [--json]     语义检查（稳定诊断码；有诊断 exit 1）\n  test [dir]               执行 *_test.lang-go 里的 test* 函数（前缀、无参）\n  fmt [dir]                就地格式化目录内 .lang-go（幂等）\n  build [go|js|wasm] [dir] 编译并写 out/main.go、out/main.mjs 或 out/main.wasm\n  verify [dir] [--json]    九段全管线验证（parse→…→differential）\n  inspect symbols|refs|type|effects|callers|callees|impact [dir] [--json]\n                           语义查询（SymbolId/graph 事实面）\n  dump ast|hir|ir [dir]    编译器内部树调试输出（确定性）\n  refactor rename|organize-imports|safe-remove [--symbol N] [--to NAME] [--apply] [--json]\n                           语义级重构（默认 dry-run，--apply 落盘 + 验证闭环）\n  version, --version, -V   打印版本\n  help, --help, -h         打印本帮助\n"
         .to_string()
 }
 

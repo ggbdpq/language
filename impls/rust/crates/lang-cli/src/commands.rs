@@ -217,7 +217,7 @@ pub fn cmd_fmt(args: &[String]) -> i32 {
     0
 }
 
-/// `build [go|js] [dir]`：检查通过后编译 → codegen 写 `{dir}/out/main.{go,mjs}`。
+/// `build [go|js|wasm] [dir]`：检查通过后编译 → codegen 写 `{dir}/out/main.{go,mjs,wasm}`。
 pub fn cmd_build(args: &[String]) -> i32 {
     let mut target = "go";
     let mut dir = ".";
@@ -226,7 +226,7 @@ pub fn cmd_build(args: &[String]) -> i32 {
         if a.starts_with('-') {
             continue;
         }
-        if seen_pos == 0 && (a == "go" || a == "js") {
+        if seen_pos == 0 && matches!(a.as_str(), "go" | "js" | "wasm") {
             target = a;
         } else {
             dir = a;
@@ -243,6 +243,25 @@ pub fn cmd_build(args: &[String]) -> i32 {
             format_diags(&module.diagnostics(), &module.names)
         );
         return 1;
+    }
+    if target == "wasm" {
+        let hir = lang_hir::build_hir(&module.merged, &mut module.analysis);
+        let bytes = match crate::wasm::generate(&hir, &module.analysis) {
+            Ok(data) => data,
+            Err(e) => {
+                eprintln!("Wasm 编译失败: {e}");
+                return 1;
+            }
+        };
+        let out = Path::new(dir).join("out");
+        if let Err(e) =
+            std::fs::create_dir_all(&out).and_then(|_| std::fs::write(out.join("main.wasm"), bytes))
+        {
+            eprintln!("写产物失败: {e}");
+            return 1;
+        }
+        println!("out/main.wasm");
+        return 0;
     }
     let prog = match lang_ir::compile(&module.merged, &mut module.analysis) {
         Ok(p) => p,

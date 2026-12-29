@@ -31,6 +31,12 @@ func (f *function) expr(e ir.Expr) {
 		}
 	case *ir.Binary:
 		f.binary(v.Op, v.L, v.R)
+	case *ir.Field:
+		f.field(v)
+	case *ir.Try:
+		f.tryResult(v)
+	case *ir.Ctor:
+		f.result(v)
 	case *ir.Match:
 		f.choice(v)
 	case *ir.Call:
@@ -122,6 +128,13 @@ func (f *function) literal(v *ir.Const) {
 }
 
 func (f *function) call(v *ir.Call) {
+	if v.Builtin == "len" && len(v.Args) == 1 && v.Args[0].Typ().Kind == types.KSlice {
+		f.expr(v.Args[0])
+		f.emit(0x28, 2, 0, 0xad)
+
+		return
+	}
+
 	id, ok := f.ids[v.Fn]
 	if !ok {
 		f.fail("仅允许直接调用模块内函数，不支持内建或间接调用 %s", v.Builtin)
@@ -155,6 +168,10 @@ var ops = map[types.Kind]map[ir.Op]byte{
 }
 
 func (f *function) binary(op ir.Op, l, r ir.Expr) {
+	if f.optimize && op == ir.OpOrOr && f.outside(l, r) {
+		return
+	}
+
 	f.expr(l)
 
 	if op == ir.OpAndAnd || op == ir.OpOrOr {

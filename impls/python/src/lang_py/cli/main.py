@@ -68,7 +68,7 @@ def usage() -> None:
   lang-go-py verify [--json]
                         全管线验证（parse→…→多路差分一致）+ conformance 套件同为 runner contract 入口
   lang-go-py fmt        就地格式化当前目录 .lang-go
-  lang-go-py build      语义检查后写 out/main.go（build js 写 out/main.mjs）
+  lang-go-py build [go|js|wasm]   写入 out/main.go、out/main.mjs 或 out/main.wasm
   lang-go-py bind       生成 extern "go" 声明草案（bind.d/）
   lang-go-py conformance [root]   跑跨实现 conformance 套件（默认仓库顶层 conformance/）
   lang-go-py version    版本
@@ -637,6 +637,17 @@ def run_build(target: str) -> int:
         print("检查未通过:", file=sys.stderr)
         print(format_diags(dl.diags), file=sys.stderr)
         return 1
+    if target == "wasm":
+        from ..backends.wasm import compile_wasm
+        try:
+            data = compile_wasm(a.prog)
+            with open(os.path.join("out", "main.wasm"), "wb") as file:
+                file.write(data)
+        except (ValueError, KeyError, OSError) as exc:
+            print("Wasm 编译失败:", exc, file=sys.stderr)
+            return 1
+        print("out/main.wasm")
+        return 0
     if target == "go":
         try:
             src = transpile(a.prog)
@@ -657,7 +668,7 @@ def run_build(target: str) -> int:
             f.write(src.encode("utf-8"))
         print("out/main.mjs（node out/main.mjs 执行）")
         return 0
-    print("未知目标:", target, "（可选 go / js）", file=sys.stderr)
+    print("未知目标:", target, "（可选 go / js / wasm）", file=sys.stderr)
     return 2
 
 

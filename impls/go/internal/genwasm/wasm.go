@@ -1,5 +1,4 @@
-// Package genwasm 将标量 Core IR 直接编码为独立的 WebAssembly 模块。
-// 每个顶层函数都是导出入口。模块没有导入、全局、线性内存或启动函数。
+// Package genwasm 将 Core IR 直接编码为无导入的 WebAssembly 模块。
 package genwasm
 
 import (
@@ -71,14 +70,19 @@ func Compile(p *ir.Prog, optimize bool) ([]byte, error) {
 		ids[fn.Sym] = i
 	}
 
+	layout := memoryLayout{records: make(map[string][]ir.FieldDecl)}
+	for _, s := range p.Structs {
+		layout.records[s.Name] = s.Fields
+	}
+
 	var signatures, functions, exports, bodies code
-	for _, section := range []*code{&signatures, &functions, &exports, &bodies} {
+	for _, section := range []*code{&signatures, &functions, &bodies} {
 		section.index(len(p.Fns))
 	}
 
 	for i, fn := range p.Fns {
 		f := function{
-			fn: fn, ids: ids, slots: map[*ir.Local]int{}, known: nonzero{}, optimize: optimize,
+			layout: &layout, fn: fn, ids: ids, slots: map[*ir.Local]int{}, known: nonzero{}, optimize: optimize,
 		}
 
 		signatures.emit(0x60)
@@ -91,6 +95,10 @@ func Compile(p *ir.Prog, optimize bool) ([]byte, error) {
 
 		if fn.Ret == nil {
 			signatures.emit(0)
+		} else if isResult(fn.Ret) {
+			signatures.emit(2, i64, i32)
+
+			layout.used = true
 		} else {
 			signatures.emit(1, f.valueType(fn.Ret))
 		}
@@ -113,16 +121,42 @@ func Compile(p *ir.Prog, optimize bool) ([]byte, error) {
 	module.blob(signatures)
 	module.emit(3)
 	module.blob(functions)
+
+	exportCount := len(p.Fns)
+	if layout.used {
+		for _, fn := range p.Fns {
+			if fn.Name == "memory" {
+				return nil, errors.New("复合值模块保留 memory 导出名")
+			}
+		}
+
+		module.emit(5, 3, 1, 0, 2)
+		exports.blob([]byte("memory"))
+		exports.emit(2, 0)
+
+		exportCount++
+	}
+
+	var table code
+	table.index(exportCount)
 	module.emit(7)
-	module.blob(exports)
+	module.blob(append(table, exports...))
 	module.emit(10)
 	module.blob(bodies)
+
+	if len(layout.data) != 0 {
+		segment := code{1, 0, 0x41, 8, end}
+		segment.blob(layout.data)
+		module.emit(11)
+		module.blob(segment)
+	}
 
 	return module, nil
 }
 
 type function struct {
 	code
+	layout   *memoryLayout
 	fn       *ir.Fn
 	ids      map[*semantic.Symbol]int
 	slots    map[*ir.Local]int
@@ -141,9 +175,16 @@ func (f *function) fail(format string, args ...any) {
 var valueTypes = map[types.Kind]byte{types.KInt: i64, types.KBool: i32, types.KFloat: f64}
 
 func (f *function) valueType(t *types.Type) byte {
+	if t.Kind == types.KSlice || t.Kind == types.KStruct {
+		if _, ok := f.layout.fields(t); ok {
+			f.layout.used = true
+			return i32
+		}
+	}
+
 	typ, ok := valueTypes[t.Kind]
 	if !ok {
-		f.fail("仅支持 int、float、bool，得到 %s", t)
+		f.fail("不支持类型 %s", t)
 	}
 
 	return typ

@@ -35,6 +35,19 @@ func TestCompile(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct{ name, src, reject string }{
+		{"结构体切片与结果", `struct Line { cents: int }
+fn sum(rows: [Line]): Result[int, error] {
+    var total = 0
+    for row in rows {
+        if row.cents < 0 { return Err(err("负数")) }
+        total += row.cents
+    }
+    return Ok(total)
+}
+fn charge(rows: [Line]): Result[int, error] {
+    let price = sum(rows)?
+    return Ok(price + len(rows))
+}`, ""},
 		{"条件值", "fn f(a: int): int => if a != 0 { 9 / a } else { 0 }", ""},
 		{"条件不外泄", "fn f(a: int): int { let n = if a != 0 { 9 / a } else { 0 }\n return n / a }", "非零"},
 		{"反向空值", "fn f(a: int): int => if a == 0 { 9 / a } else { 0 }", "非零"},

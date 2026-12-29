@@ -90,7 +90,7 @@ fn main() {
 | `lang-go check --json` | 静态检查（稳定码 + ruleId） |
 | `lang-go fmt` | 格式化（幂等 + 注释 100% 保留） |
 | `lang-go build [js]` | 转译到 Go / JS |
-| `lang-go build wasm [--no-opt]` | Go 参考实现直接编译标量纯函数，见 [Wasm 示例与同机基准](impls/go/examples/wasm/README.md) |
+| `build wasm` | 五套编译器都能生成独立的 `out/main.wasm`，见 [购物车验证与性能](benchmarks/cart/wasm/README.md)、[调用接口](specs/wasm.md)和 [Go 标量示例](impls/go/examples/wasm/README.md) |
 | `lang-go fix --safe` | 机械安全修复（事务闭环） |
 | `lang-go verify [--json]` | 全管线 + 四路差分验证 |
 | `lang-go inspect ... --json` | 语义图查询（symbols/callers/impact/effects…） |

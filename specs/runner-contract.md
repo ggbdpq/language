@@ -17,6 +17,12 @@
 | `inspect <dir> --json` | 契约 JSON | symbols/refs/type/dependencies/effects/graph 查询面 |
 | `verify <dir> [--json]` | 契约 JSON | parse → resolve → typecheck → hir → ir → effect → compile → execute → differential；失败输出失败阶段 + 已完成阶段 |
 
+## Wasm 构建扩展
+
+五套 CLI 都可在程序目录中执行 `build wasm`，成功时写入 `out/main.wasm`。编译失败时应返回非零退出码并报告原因，调用方不得复用上次产物。支持范围和内存布局见 [Wasm 核心模块](wasm.md)。
+
+本阶段的 [购物车验收](../benchmarks/cart/wasm/README.md)按导出函数逐单比对，由 CI 单独执行。默认 `verify` 仍使用现有四路。通用可执行程序的第五路验证留待程序入口与输出通道接通后实现。
+
 ## 通用约束
 
 1. **JSON 信封**：所有 `--json` 输出带 `schemaVersion` / `toolVersion` / `kind`
