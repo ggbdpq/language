@@ -188,7 +188,7 @@ class Lexer {
         this.emitAt("&", "&", start);
         return;
       case "|":
-        if (two("|", "||", "||")) return;
+        if (two("|", "||", "||") || two(">", "|>", "|>")) return;
         this.i++;
         this.emitAt("|", "|", start);
         return;

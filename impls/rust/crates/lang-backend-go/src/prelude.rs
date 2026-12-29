@@ -158,10 +158,7 @@ func (c *langGoClosure) langGoString(top bool) string {
 }
 
 // langGoIter for-in 迭代器（IterNew 时快照，IterNext 逐个消费）
-type langGoIter struct {
-	Items []any
-	I     int64
-}
+type langGoIter func() (any, bool)
 
 // ———— 值语义拷贝点（VALUE-COPY-001/002/009） ————
 
@@ -852,32 +849,37 @@ func langGoRecv(ch any) LangGoEnum {
 
 // ———— for-in 迭代协议（CTRL-FORIN-003：数组索引序/映射插入序/字符串码点序/区间半开） ————
 
-func langGoIterNew(v any) *langGoIter {
+func langGoIterNew(v any) langGoIter {
+	var items []any
 	switch x := v.(type) {
 	case *LangGoArr:
-		items := make([]any, len(x.Items))
-		copy(items, x.Items)
-		return &langGoIter{Items: items}
+		items = append([]any(nil), x.Items...)
 	case *LangGoMap:
-		return &langGoIter{Items: append([]any(nil), x.keys...)}
+		items = append([]any(nil), x.keys...)
 	case string:
-		items := make([]any, 0, len(x))
-		for _, r := range []rune(x) {
+		for _, r := range x {
 			items = append(items, string(r))
 		}
-		return &langGoIter{Items: items}
 	case langGoRange:
-		n := x.Hi - x.Lo
-		if n < 0 {
-			n = 0
+		return func() (any, bool) {
+			if x.Lo >= x.Hi {
+				return nil, false
+			}
+			i := x.Lo
+			x.Lo++
+			return i, true
 		}
-		items := make([]any, 0, n)
-		for i := x.Lo; i < x.Hi; i++ {
-			items = append(items, i)
-		}
-		return &langGoIter{Items: items}
+	default:
+		panic(langGoTypeName(v) + " 不可迭代")
 	}
-	panic(langGoTypeName(v) + " 不可迭代")
+	return func() (any, bool) {
+		if len(items) == 0 {
+			return nil, false
+		}
+		v := items[0]
+		items = items[1:]
+		return v, true
+	}
 }
 
 // ———— 标准库委托：json（RUNTIME-JSON-001/002；镜像解释器 builtin.ts） ————

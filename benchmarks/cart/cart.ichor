@@ -1,0 +1,56 @@
+struct Items {
+    price: Vec,
+    qty: Vec,
+    stock: Vec,
+}
+
+struct Coupons {
+    kind: Vec,
+    minimum: Vec,
+    value: Vec,
+}
+
+fn subtotal(items: Items) -> i64 {
+    let n = items.price.len()
+    if n == 0 || n > 1000 { return -1 }
+    if items.qty.len() != n || items.stock.len() != n { return -2 }
+    var sum = 0
+    for i in 0..n {
+        let price = items.price[i]
+        let qty = items.qty[i]
+        if price < 1 || price > 1000000 || qty < 1 || qty > 999 {
+            return -2
+        }
+        if qty > items.stock[i] { return -3 }
+        sum += price * qty
+    }
+    sum
+}
+
+fn checkout(items: Items, coupons: Coupons) -> i64 {
+    var net = subtotal(items)
+    if net < 0 { return net }
+    let n = coupons.kind.len()
+    if coupons.minimum.len() != n || coupons.value.len() != n { return -4 }
+    var seen = 0
+    for i in 0..n {
+        let kind = coupons.kind[i]
+        let minimum = coupons.minimum[i]
+        let value = coupons.value[i]
+        let rate = kind == 1
+        if (!rate && kind != 2) || minimum < 0 || value < 1 || (rate && value > 10000) {
+            return -4
+        }
+        if (seen & kind) != 0 { return -5 }
+        seen = seen | kind
+        if net < minimum { continue }
+        if rate {
+            let cut = net * value / 10000
+            net -= if cut > 3000 { 3000 } else { cut }
+        } else {
+            net -= if value > net { net } else { value }
+        }
+    }
+    let shipping = if net >= 9900 { 0 } else { 600 }
+    net + shipping
+}

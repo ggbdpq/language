@@ -379,7 +379,56 @@ func isRef(e ir.Expr) bool {
 	return ok && u.Op == ir.OpRef
 }
 
+// 与解释器相同，xs[i].f 按值读改写，右值执行期间不改变元素副本。
+func (g *jsgen) emitFieldAssign(tgt *ir.Field, st *ir.Assign) error {
+	rhs, err := g.expr(st.Val)
+	if err != nil {
+		return err
+	}
+
+	if st.Op == ir.OpAssign {
+		rhs = "langGoCopy(await " + rhs + ")"
+	}
+
+	update := "." + tgt.Name + " " + string(st.Op) + " " + rhs + ";"
+
+	idx, indexed := tgt.Obj.(*ir.Index)
+	if !indexed {
+		obj, err := g.expr(tgt.Obj)
+		if err != nil {
+			return err
+		}
+
+		g.w(obj + update)
+
+		return nil
+	}
+
+	obj, err := g.expr(idx.Obj)
+	if err != nil {
+		return err
+	}
+
+	pos, err := g.expr(idx.Idx)
+	if err != nil {
+		return err
+	}
+
+	arr, i, elem := g.newTmp(), g.newTmp(), g.newTmp()
+	g.w("const " + arr + " = " + obj + ";")
+	g.w("const " + i + " = " + pos + ";")
+	g.w("const " + elem + " = langGoCopy(langGoIndex(" + arr + ", " + i + "));")
+	g.w(elem + update)
+	g.w("langGoSetIndex(" + arr + ", " + i + ", " + elem + ");")
+
+	return nil
+}
+
 func (g *jsgen) emitAssign(st *ir.Assign) error {
+	if field, ok := st.Target.(*ir.Field); ok {
+		return g.emitFieldAssign(field, st)
+	}
+
 	if st.Op != ir.OpAssign {
 		return g.emitCompoundAssign(st)
 	}
@@ -407,20 +456,6 @@ func (g *jsgen) emitAssign(st *ir.Assign) error {
 		} else {
 			g.w(tgt.Local.Name + " = langGoCopy(await " + expr + ");")
 		}
-
-		return nil
-	case *ir.Field:
-		obj, err := g.expr(tgt.Obj)
-		if err != nil {
-			return err
-		}
-
-		expr, err := g.expr(st.Val)
-		if err != nil {
-			return err
-		}
-
-		g.w(obj + "." + tgt.Name + " = langGoCopy(await " + expr + ");")
 
 		return nil
 	case *ir.Index:
@@ -465,20 +500,6 @@ func (g *jsgen) emitCompoundAssign(st *ir.Assign) error {
 		}
 
 		g.w(tgt.Local.Name + " " + op + " " + expr + ";")
-
-		return nil
-	case *ir.Field:
-		obj, err := g.expr(tgt.Obj)
-		if err != nil {
-			return err
-		}
-
-		expr, err := g.expr(st.Val)
-		if err != nil {
-			return err
-		}
-
-		g.w(obj + "." + tgt.Name + " " + op + " " + expr + ";")
 
 		return nil
 	case *ir.Index:
@@ -577,55 +598,19 @@ func (g *jsgen) genTry(t *ir.Try) (string, error) {
 }
 
 func (g *jsgen) emitForIn(st *ir.ForIn) error {
-	name := st.Var.Name
-	if st.Kind == ir.IterRange {
-		// 区间字面量与经绑定变量两条路径（VALUE：for-in 区间半开）
-		if rg, ok := st.Iter.(*ir.Range); ok {
-			lo, err := g.expr(rg.Lo)
-			if err != nil {
-				return err
-			}
-
-			hi, err := g.expr(rg.Hi)
-			if err != nil {
-				return err
-			}
-
-			g.w("for (let " + name + " = " + lo + "; " + name + " < " + hi + "; " + name + "++) {")
-
-			if err := g.emitBlockTyped(st.Body, name); err != nil {
-				return err
-			}
-
-			g.w("}")
-
-			return nil
-		}
-
-		rv, err := g.expr(st.Iter)
-		if err != nil {
-			return err
-		}
-
-		tmp := g.newTmp()
-		g.w("const " + tmp + " = " + rv + ";")
-		g.w("for (let " + name + " = " + tmp + ".lo; " + name + " < " + tmp + ".hi; " + name + "++) {")
-
-		if err := g.emitBlockTyped(st.Body, name); err != nil {
-			return err
-		}
-
-		g.w("}")
-
-		return nil
-	}
-
 	it, err := g.expr(st.Iter)
 	if err != nil {
 		return err
 	}
 
-	g.w("for (let " + name + " of langGoIter(" + it + ")) {")
+	name := st.Var.Name
+	if st.Kind == ir.IterRange {
+		tmp := g.newTmp()
+		g.w("const " + tmp + " = " + it + ";")
+		g.w("for (let " + name + " = " + tmp + ".lo; " + name + " < " + tmp + ".hi; " + name + "++) {")
+	} else {
+		g.w("for (let " + name + " of langGoIter(" + it + ")) {")
+	}
 
 	if err := g.emitBlockTyped(st.Body, name); err != nil {
 		return err

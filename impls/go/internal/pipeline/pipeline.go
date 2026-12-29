@@ -71,19 +71,7 @@ func Check(src string) ([]Diagnostic, error) {
 		return []Diagnostic{parseDiag(err)}, ErrorList{parseDiag(err)}
 	}
 
-	res := semantic.Resolve(prog)
-	if res.HasErrors() {
-		diags := convertSemantic(res.Diags)
-		return diags, ErrorList(diags)
-	}
-
-	ty := types.Check(prog, res)
-	if ty.HasErrors() {
-		diags := convertTypes(ty.Diags)
-		return diags, ErrorList(diags)
-	}
-
-	return nil, nil
+	return CheckStmts(prog)
 }
 
 // Analyzed 全前端产物（HIR/IR/符号/类型），契约层一次性取用.
@@ -97,10 +85,9 @@ type Analyzed struct {
 
 // Analyze 源码 → 全前端产物.
 func Analyze(src string) (*Analyzed, error) {
-	prog, err := syntax.Parse(src)
+	prog, err := Parse(src)
 	if err != nil {
-		d := parseDiag(err)
-		return nil, ErrorList{d}
+		return nil, err
 	}
 
 	return AnalyzeStmts(prog)

@@ -391,26 +391,7 @@ impl Interp {
         // 迭代对象在循环开始时求值一次并快照元素（CTRL-FORIN-003）：
         // 数组索引序 / 映射插入序键 / 字符串码点 / 区间半开。
         let v = self.eval(iter, env, out)?;
-        let v = self.machine.deref_value(&v)?;
-        let items: Vec<Value> = match &v {
-            Value::Slice(id) => self.machine.heap.slice(*id)?.clone(),
-            Value::Map(id) => self.machine.heap.map_keys(*id)?,
-            Value::Str(s) => s.chars().map(|c| Value::str(c.to_string())).collect(),
-            Value::Range { lo, hi } => {
-                if hi > lo {
-                    (*lo..*hi).map(Value::Int).collect()
-                } else {
-                    Vec::new()
-                }
-            }
-            other => {
-                return Err(Signal::Err(RtError::new(
-                    RtErrorKind::NotIterable,
-                    format!("{} 不可迭代", other.type_hint()),
-                )));
-            }
-        };
-        for item in items {
+        for item in self.machine.iter_items(&v)? {
             // 每迭代新子环境：循环变量每轮重新绑定，闭包捕获互不串扰
             // （CTRL-FORIN-003 / VALUE-CAPTURE-004 的 loop capture 面）。
             let benv = self.machine.envs.child(env);

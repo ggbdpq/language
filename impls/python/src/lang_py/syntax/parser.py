@@ -308,7 +308,11 @@ class Parser:
         ret = None
         if self.accept(K.COLON):
             ret = self.parse_type()
-        body = self.parse_block()
+        arrow = self.cur()
+        if ret is not None and self.accept(K.ARROW):
+            body = [A.ReturnStmt(self.parse_expr(0), arrow.line, self.span_of(arrow))]
+        else:
+            body = self.parse_block()
         return A.FnDecl(name, recv, tps, params, ret, body, start_tok.line, self.span_of(start_tok))
 
     def parse_type_params(self) -> list[str]:
@@ -431,9 +435,20 @@ class Parser:
 
     # ———— 表达式（Pratt）————
     def parse_expr(self, min_prec: int) -> A.Expr:
+        start = self.cur()
         left = self.parse_unary()
         while True:
             t = self.cur()
+            if min_prec == 0 and self.accept(K.PIPE):
+                if not self.at(K.IDENT):
+                    raise self.err_at(self.cur(), "|> 后须为函数名")
+                stage = self.parse_expr(1)
+                callee = stage.callee if isinstance(stage, A.CallEx) else stage
+                if not isinstance(callee, A.Ident):
+                    raise self.err_at(t, "|> 右侧须为函数名或具名调用")
+                args = [left, *stage.args] if isinstance(stage, A.CallEx) else [left]
+                left = A.CallEx(callee, args, t.line, self.span_of(start))
+                continue
             prec = _PREC.get(t.kind, 0)
             if prec == 0 or prec < min_prec:
                 return left
@@ -565,8 +580,8 @@ class Parser:
             self.next()
             fn = self.parse_func_rest(t, None, "")
             return A.FnLit(fn.type_params, fn.params, fn.ret, fn.body, t.line, self.span_of(t))
-        if t.kind == K.KW_MATCH:
-            return self.parse_match()
+        if t.kind in (K.KW_MATCH, K.KW_IF):
+            return self.parse_choice()
         if t.kind == K.EOF:
             raise self.err_at(t, "表达式意外结束")
         raise self.err_at(t, f"意外的记号 {kind_name(t.kind)}")
@@ -589,8 +604,8 @@ class Parser:
             self.accept(K.COMMA)
         return A.StructLit(name, fields, line, self.span_of(start_tok))
 
-    def parse_match(self) -> A.Expr:
-        t = self.next()  # match
+    def parse_choice(self) -> A.Expr:
+        t = self.next()
         self.no_struct += 1
         try:
             scrut = self.parse_expr(0)
@@ -598,6 +613,22 @@ class Parser:
             self.no_struct -= 1
         self.expect(K.LBRACE)
         arms: list[A.Arm] = []
+        if t.kind == K.KW_IF:
+            def branch(pat: A.Pat) -> None:
+                self.skip_nl()
+                pos = self.cur()
+                body = self.parse_expr(0)
+                arms.append(A.Arm(pat, body, pos.line, self.span_of(pos)))
+                self.skip_nl()
+                self.expect(K.RBRACE)
+
+            start = self.span_of(t)
+            branch(A.LitPat(A.BoolLit(True, t.line, start), t.line, start))
+            self.skip_nl()
+            other = self.expect(K.KW_ELSE)
+            self.expect(K.LBRACE)
+            branch(A.WildPat(other.line, self.span_of(other)))
+            return A.MatchEx(scrut, arms, t.line, self.span_of(t), conditional=True)
         while True:
             self.skip_nl()
             if self.accept(K.RBRACE):

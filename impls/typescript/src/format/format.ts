@@ -296,6 +296,11 @@ class Fmtter {
         return `[${is.join(", ")}]`;
       }
       case "match": {
+        if (e.conditional) {
+          const yes = this.expr(e.arms[0]!.body, 0, indent);
+          const no = this.expr(e.arms[1]!.body, 0, indent);
+          return "if " + this.expr(e.scrut, 0, indent) + " { " + yes + " } else { " + no + " }";
+        }
         let b = "match " + this.expr(e.scrut, 0, indent) + " {\n";
         for (const arm of e.arms) {
           b += "    ".repeat(indent + 1) + this.pat(arm.pat) + " => " + this.expr(arm.body, 0, indent + 1) + "\n";

@@ -40,7 +40,7 @@ public class DifferentialTests
     }
 
     [Fact]
-    public void RunCaseCountIs120()
+    public void RunCaseCountIs121()
     {
         var (_, run) = Setup();
         Assert.Equal(ConformanceHarness.ExpectedRunCaseCount, run.Count);

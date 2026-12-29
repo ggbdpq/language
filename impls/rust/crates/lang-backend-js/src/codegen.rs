@@ -266,8 +266,7 @@ impl<'a> JsGen<'a> {
         self.indent += 1;
         self.w("switch (__pc) {");
         self.indent += 1;
-        for bi in 0..f.blocks.len() {
-            let block = &f.blocks[bi];
+        for (bi, block) in f.blocks.iter().enumerate() {
             self.w(&format!("case {bi}: {{"));
             self.indent += 1;
             self.stack.clear();
@@ -505,15 +504,9 @@ impl<'a> JsGen<'a> {
             Inst::IterNext { done } => {
                 let v = self.pop();
                 let it = self.new_tmp();
-                self.w(&format!("const {it} = {v};"));
-                self.w(&format!(
-                    "if ({it}.I >= {it}.Items.length) {{ __pc = {}; break; }}",
-                    done.0
-                ));
-                let e = self.new_tmp();
-                self.w(&format!("const {e} = langGoCopy({it}.Items[{it}.I]);"));
-                self.w(&format!("{it}.I++;"));
-                self.push(e);
+                self.w(&format!("const {it} = {v}.next();"));
+                self.w(&format!("if ({it}.done) {{ __pc = {}; break; }}", done.0));
+                self.push(format!("langGoCopy({it}.value)"));
             }
 
             Inst::ChanNew => self.push("langGoNewChan()".into()),

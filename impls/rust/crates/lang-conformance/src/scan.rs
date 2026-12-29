@@ -146,9 +146,9 @@ mod tests {
     use super::*;
     use crate::manifest::Mode;
 
-    /// 仓库真值：conformance/ 恰好 151 个 case（仓库实测数；套件扩容时同步更新本断言）。
+    /// 仓库真值：conformance/ 恰好 152 个 case（仓库实测数；套件扩容时同步更新本断言）。
     #[test]
-    fn real_suite_has_exactly_151_parsable_cases() {
+    fn real_suite_has_exactly_152_parsable_cases() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
@@ -166,7 +166,7 @@ mod tests {
                     .join("; ")
             )
         });
-        assert_eq!(cases.len(), 151);
+        assert_eq!(cases.len(), 152);
         // 确定性：两次扫描逐项相等（含目录路径与解析内容）
         let again = scan_suite(&root).unwrap();
         assert_eq!(cases, again);

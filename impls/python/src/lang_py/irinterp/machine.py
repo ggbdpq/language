@@ -202,11 +202,11 @@ class Machine:
         elif st.kind == I.IterKind.STRING:
             if not isinstance(it, str):
                 raise LangRuntimeError("该类型不可迭代")
-            items = list(it)
+            items = it
         elif st.kind == I.IterKind.RANGE:
             if not isinstance(it, RangeVal):
                 raise LangRuntimeError("该类型不可迭代")
-            items = list(range(it.lo, it.hi))
+            items = range(it.lo, it.hi)
         else:
             raise LangRuntimeError("该类型不可迭代")
         for item in items:

@@ -6,55 +6,62 @@ import (
 	"io"
 	"lang-go/internal/interp"
 	"math"
+	"math/big"
+	"strings"
 	"testing"
 )
 
-func TestJSONParsePreservesSyntaxError(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct{ name, source string }{
-		{name: "invalid_object", source: "{]"},
-		{name: "invalid_value", source: "?"},
+// big.Float.Int64 独立给出向零截断、正负溢出饱和的结果。语言另规定 NaN 转为零。
+func FuzzFloatToInt(f *testing.F) {
+	for _, v := range []float64{0, -1.5, 1.5, 0x1p63, -0x1p63, math.Nextafter(0x1p63, 0), math.Inf(1), math.Inf(-1), math.NaN()} {
+		f.Add(math.Float64bits(v))
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
 
-			_, found, err := interp.New(io.Discard).CallBuiltin("jsonParse", []interp.Value{interp.StrVal(tt.source)})
-			if !found {
-				t.Fatal("jsonParse builtin not registered")
-			}
+	it := interp.New(io.Discard)
 
-			if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
-				t.Fatalf("jsonParse() error = %v, want wrapped *json.SyntaxError", err)
-			}
-		})
-	}
+	f.Fuzz(func(t *testing.T, bits uint64) {
+		v := math.Float64frombits(bits)
+
+		var want int64
+		if !math.IsNaN(v) {
+			want, _ = big.NewFloat(v).Int64()
+		}
+
+		got, found, err := it.CallBuiltin("int", []interp.Value{interp.FloatVal(v)})
+		if !found || err != nil || got != interp.IntVal(want) {
+			t.Fatalf("int(%v) = %v, %v, want %d", v, got, err, want)
+		}
+	})
 }
 
-func TestJSONStringifyPreservesValueError(t *testing.T) {
-	t.Parallel()
+func FuzzJSONErrorChain(f *testing.F) {
+	f.Add("{]", math.NaN())
+	f.Add("?", math.Inf(1))
+	f.Add("[]", math.Inf(-1))
+	f.Add("42", 3.5)
+	f.Fuzz(func(t *testing.T, source string, value float64) {
+		it := interp.New(io.Discard)
 
-	tests := []struct {
-		name  string
-		value float64
-	}{
-		{name: "nan", value: math.NaN()},
-		{name: "positive_infinity", value: math.Inf(1)},
-		{name: "negative_infinity", value: math.Inf(-1)},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+		var raw any
 
-			_, found, err := interp.New(io.Discard).CallBuiltin("jsonStringify", []interp.Value{interp.FloatVal(tt.value)})
-			if !found {
-				t.Fatal("jsonStringify builtin not registered")
-			}
+		want := json.NewDecoder(strings.NewReader(source))
+		want.UseNumber()
 
-			if _, ok := errors.AsType[*json.UnsupportedValueError](err); !ok {
-				t.Fatalf("jsonStringify() error = %v, want wrapped *json.UnsupportedValueError", err)
-			}
-		})
-	}
+		decodeErr := want.Decode(&raw)
+		_, found, err := it.CallBuiltin("jsonParse", []interp.Value{interp.StrVal(source)})
+		gotSyntax, _ := errors.AsType[*json.SyntaxError](err)
+
+		wantSyntax, _ := errors.AsType[*json.SyntaxError](decodeErr)
+		if !found || (gotSyntax == nil) != (wantSyntax == nil) || gotSyntax != nil && gotSyntax.Offset != wantSyntax.Offset {
+			t.Fatalf("jsonParse error = %v, decoder = %v", err, decodeErr)
+		}
+
+		_, found, err = it.CallBuiltin("jsonStringify", []interp.Value{interp.FloatVal(value)})
+		_, unsupported := errors.AsType[*json.UnsupportedValueError](err)
+
+		nonfinite := math.IsNaN(value) || math.IsInf(value, 0)
+		if !found || unsupported != nonfinite || (err != nil) != nonfinite {
+			t.Fatalf("jsonStringify(%v) error = %v", value, err)
+		}
+	})
 }

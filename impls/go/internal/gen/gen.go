@@ -68,7 +68,8 @@ func Transpile(p *ir.Prog) (string, error) {
 		return "", fmt.Errorf("生成的 Go 源码无法通过 gofmt（转译器缺陷）: %w\n=== 源码 ===\n%s", err, g.buf.String())
 	}
 
-	return string(out), nil
+	// 固定运行时已按 gofmt 排版。只格式化本次生成的声明。
+	return prelude + "\n" + strings.TrimPrefix(string(out), "package main\n\n"), nil
 }
 
 type gen struct {
@@ -283,7 +284,7 @@ func (g *gen) wrapArg(target *types.Type, e ir.Expr, expr string) string {
 // ———— 程序输出 ————
 
 func (g *gen) emitProgram(p *ir.Prog) error {
-	g.buf.WriteString(prelude)
+	g.buf.WriteString("package main\n\n")
 	// struct 声明 + 格式化方法（镜像解释器 fmtVal 的 struct 分支）
 	for _, s := range p.Structs {
 		var (
@@ -681,7 +682,61 @@ func (g *gen) emitLet(st *ir.Let) error {
 	return nil
 }
 
+// 数组元素字段赋值须先取副本，右值可能扩容数组，回写时重新定位槽位（VALUE-ELEM-009）。
+func (g *gen) emitFieldAssign(tgt *ir.Field, st *ir.Assign) error {
+	rhs, err := g.exprArg(st.Val, tgt.Typ())
+	if err != nil {
+		return err
+	}
+
+	update := "." + tgt.Name + " " + string(st.Op) + " " + g.wrapArg(tgt.Typ(), st.Val, rhs)
+
+	idx, indexed := tgt.Obj.(*ir.Index)
+	if !indexed {
+		obj, err := g.expr(tgt.Obj)
+		if err != nil {
+			return err
+		}
+
+		g.w(obj + update)
+
+		return nil
+	}
+
+	obj, err := g.expr(idx.Obj)
+	if err != nil {
+		return err
+	}
+
+	pos, err := g.expr(idx.Idx)
+	if err != nil {
+		return err
+	}
+
+	arr, i, elem := g.newTmp(), g.newTmp(), g.newTmp()
+	g.w(arr + " := " + obj)
+	g.w(i + " := " + pos)
+
+	t := goTypeOf(idx.Typ())
+	if g.gt(idx.Obj) == "*LangGoArr["+t+"]" && g.gt(idx.Idx) == "int64" {
+		slot := "*" + arr + ".at(" + i + ")"
+		g.w(elem + " := " + slot)
+		g.w(elem + update)
+		g.w(slot + " = " + elem)
+	} else {
+		g.w(elem + " := langGoIndex[" + t + "](" + arr + ", " + i + ")")
+		g.w(elem + update)
+		g.w("langGoSetIndex(" + arr + ", " + i + ", " + elem + ")")
+	}
+
+	return nil
+}
+
 func (g *gen) emitAssign(st *ir.Assign) error {
+	if field, ok := st.Target.(*ir.Field); ok {
+		return g.emitFieldAssign(field, st)
+	}
+
 	if st.Op != ir.OpAssign {
 		return g.emitCompoundAssign(st)
 	}
@@ -706,41 +761,6 @@ func (g *gen) emitAssign(st *ir.Assign) error {
 
 		expr = g.wrapArg(tgt.Local.Typ, st.Val, expr)
 		g.w(tgt.Local.Name + " = " + expr)
-
-		return nil
-	case *ir.Field:
-		obj, err := g.expr(tgt.Obj)
-		if err != nil {
-			return err
-		}
-
-		expr, err := g.expr(st.Val)
-		if err != nil {
-			return err
-		}
-
-		if idx, ok := tgt.Obj.(*ir.Index); ok {
-			// 容器元素字段链 xs[i].f = v：读改写（VALUE-ELEM-009）
-			cobj, err := g.expr(idx.Obj)
-			if err != nil {
-				return err
-			}
-
-			cidx, err := g.expr(idx.Idx)
-			if err != nil {
-				return err
-			}
-
-			elemT := goTypeOf(idx.Typ())
-			tmp := g.newTmp()
-			g.w(tmp + " := langGoIndex[" + elemT + "](" + cobj + ", " + cidx + ")")
-			g.w(tmp + "." + tgt.Name + " = " + expr)
-			g.w("langGoSetIndex(" + cobj + ", " + cidx + ", " + tmp + ")")
-
-			return nil
-		}
-
-		g.w(obj + "." + tgt.Name + " = " + expr)
 
 		return nil
 	case *ir.Index:
@@ -785,20 +805,6 @@ func (g *gen) emitCompoundAssign(st *ir.Assign) error {
 		}
 		// any 右值（如 recv(ch)? 解包）按目标类型收窄，Go 原生 += 不接受 any
 		g.w(tgt.Local.Name + " " + op + " " + g.wrapArg(tgt.Local.Typ, st.Val, expr))
-
-		return nil
-	case *ir.Field:
-		obj, err := g.expr(tgt.Obj)
-		if err != nil {
-			return err
-		}
-
-		expr, err := g.expr(st.Val)
-		if err != nil {
-			return err
-		}
-
-		g.w(obj + "." + tgt.Name + " " + op + " " + expr)
 
 		return nil
 	case *ir.Index:
@@ -979,106 +985,41 @@ func (g *gen) emitBlock(stmts []ir.Stmt) error {
 }
 
 func (g *gen) emitForIn(st *ir.ForIn) error {
-	if st.Kind == ir.IterRange {
-		g.localGo[st.Var] = "int64"
-		// 区间经绑定（let r = a..b; for i in r）与字面量两条路径
-		if rg, ok := st.Iter.(*ir.Range); ok {
-			lo, err := g.expr(rg.Lo)
-			if err != nil {
-				return err
-			}
-
-			hi, err := g.expr(rg.Hi)
-			if err != nil {
-				return err
-			}
-
-			g.w("for " + st.Var.Name + " := " + lo + "; " + st.Var.Name + " < " + hi + "; " + st.Var.Name + "++ {")
-
-			if err := g.emitBlockTyped(st.Body, st.Var); err != nil {
-				return err
-			}
-
-			g.w("}")
-
-			return nil
-		}
-
-		rv, err := g.expr(st.Iter)
-		if err != nil {
-			return err
-		}
-
-		tmp := g.newTmp()
-		g.w(tmp + " := " + rv)
-		g.w("for " + st.Var.Name + " := " + tmp + ".Lo; " + st.Var.Name + " < " + tmp + ".Hi; " + st.Var.Name + "++ {")
-
-		if err := g.emitBlockTyped(st.Body, st.Var); err != nil {
-			return err
-		}
-
-		g.w("}")
-
-		return nil
-	}
-
-	tmp := g.newTmp()
-
 	it, err := g.expr(st.Iter)
 	if err != nil {
 		return err
 	}
 
-	name := st.Var.Name
-
+	name, tmp := st.Var.Name, g.newTmp()
 	iterGo := g.gt(st.Iter)
+
 	switch {
+	case st.Kind == ir.IterRange:
+		// 在进入循环前求值一次，避免重复调用区间上界。
+		g.localGo[st.Var] = "int64"
+		g.w(tmp + " := " + it)
+		g.w("for " + name + " := " + tmp + ".Lo; " + name + " < " + tmp + ".Hi; " + name + "++ {")
 	case st.Kind == ir.IterSlice && iterGo != "any":
 		g.localGo[st.Var] = iterGo[len("*LangGoArr[") : len(iterGo)-1]
 		g.w(tmp + " := " + it)
 		g.w("for _, " + name + " := range " + tmp + ".Items {")
-
-		if err := g.emitBlockTyped(st.Body, st.Var); err != nil {
-			return err
-		}
-
-		g.w("}")
 	case st.Kind == ir.IterString:
-		// lang-go 语义：按码点迭代，绑定单字符字符串
 		g.localGo[st.Var] = "string"
-		g.w("for _, _r" + tmp + " := range []rune(" + it + ") {")
-		g.indent++
+		g.w("for _, _r" + tmp + " := range " + it + " {")
 		g.w(name + " := string(_r" + tmp + ")")
-
-		if err := g.emitBlock(st.Body); err != nil {
-			return err
-		}
-
-		g.indent--
-		g.w("}")
 	default:
-		// 动态值（JSON 结果/映射键/any 局部）：运行时分派迭代（langGoIter 做快照）
 		g.localGo[st.Var] = "any"
 		g.w(tmp + " := langGoIter(" + it + ")")
 		g.w("for _, " + name + " := range " + tmp + ".Items {")
-
-		if err := g.emitBlockTyped(st.Body, st.Var); err != nil {
-			return err
-		}
-
-		g.w("}")
 	}
 
+	if err := g.emitBlock(st.Body); err != nil {
+		return err
+	}
+
+	g.w("}")
+
 	return nil
-}
-
-// emitBlockTyped 开块并预置一个绑定（局部信息已入 IR，无需作用域表）.
-func (g *gen) emitBlockTyped(stmts []ir.Stmt, v *ir.Local) error {
-	g.indent++
-	err := g.emitBody(stmts)
-	g.indent--
-
-	return err
 }
 
 // ———— match ————
@@ -1637,14 +1578,19 @@ func (g *gen) emitBinary(x *ir.Binary) (string, error) {
 		return l + " && " + r, nil
 	case ir.OpOrOr:
 		return l + " || " + r, nil
-	case ir.OpEq:
-		return "langGoEq(" + l + ", " + r + ")", nil
-	case ir.OpNeq:
-		return "!langGoEq(" + l + ", " + r + ")", nil
-	case ir.OpLt, ir.OpLe, ir.OpGt, ir.OpGe:
+	case ir.OpEq, ir.OpNeq, ir.OpLt, ir.OpLe, ir.OpGt, ir.OpGe:
+		// 两侧实际生成的 Go 类型都是 int64 时，直接用同名运算符。
+		if g.gt(x.L) == "int64" && g.gt(x.R) == "int64" {
+			break
+		}
+
 		// 关系比较走 langGoRel*：浮点对 IEEE 直落（NaN 一律 false，RS-007），
 		// 其余类型运行时分派到 langGoCompare 全序
 		switch x.Op {
+		case ir.OpEq:
+			return "langGoEq(" + l + ", " + r + ")", nil
+		case ir.OpNeq:
+			return "!langGoEq(" + l + ", " + r + ")", nil
 		case ir.OpLt:
 			return "langGoRelLt(" + l + ", " + r + ")", nil
 		case ir.OpLe:

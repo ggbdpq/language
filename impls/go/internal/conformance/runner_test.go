@@ -4,22 +4,103 @@ package conformance
 // 环境性跳过（缺 go/node 工具链）会以 Skipped 显式呈现，测试失败并列出——不静默吞掉。
 
 import (
+	"fmt"
+	"lang-go/internal/pipeline"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
 
-func TestConformanceSuite(t *testing.T) {
-	_, thisFile, _, _ := runtime.Caller(0)
+// 一个进程内覆盖多个输入，四路结果均与宿主计算的期望值核对。
+func TestValueProperties(t *testing.T) {
+	t.Parallel()
 
-	root := filepath.Join(filepath.Dir(thisFile), "..", "..", "..", "..", "conformance")
-	if _, err := os.Stat(root); err != nil {
-		t.Fatalf("conformance 套件目录缺失: %s（%v）", root, err)
+	src := `struct Box {
+    value: Option[int]
+    stock: int
+}
+fn trace(x: int): int {
+    println(x)
+    return x
+}
+fn grow(boxes: [Box], x: int): int {
+    push(boxes, Box{value: None, stock: 2})
+    boxes[0].value = None
+    return trace(x)
+}
+fn main() {
+    let show = fn(n: int) { println(-(-n)) }
+    let b = Box{value: None, stock: 1}
+    println(isNone(b.value))
+    let r = -16..17
+    for i in r {
+        let boxes = [b]
+        b.stock = 9
+        let copy = boxes[0]
+        copy.value = Some(i)
+        println(isNone(boxes[0].value), isNone(copy.value))
+        boxes[trace(0)].value = Some(trace(i))
+        println(isNone(boxes[0].value), isNone(b.value))
+        boxes[trace(0)].stock += grow(boxes, i)
+        println(len(boxes), boxes[0].stock, isNone(boxes[0].value), b.stock)
+        b.stock = 1
+        let xs = [i, i + 1]
+        let m = {"k": i}
+        xs[1] = xs[0]
+        xs[trace(1)] += trace(3)
+        let alias = m
+        alias["k"] += 5
+        m["k"] *= 4
+        m["k"] -= 20
+        m["k"] /= 2
+        show(xs[1] - m["k"])
+    }
+}
+`
+
+	var want strings.Builder
+	want.WriteString("true\n")
+
+	for i := -16; i <= 16; i++ {
+		fmt.Fprintf(&want, "true false\n0\n%d\nfalse true\n0\n%d\n2 %d false 9\n1\n3\n", i, i, i+1)
+		fmt.Fprintln(&want, 3-i)
 	}
 
-	results, fails, err := RunSuite(root)
+	prog, err := pipeline.Parse(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := &Case{Name: "value-properties"}
+
+	c.Expect.Stdout = want.String()
+	if r := runDifferential(c, prog, CaseResult{}); !r.OK {
+		t.Fatal(r.Note)
+	}
+}
+
+func TestCorpusLocationIndependentOfCWD(t *testing.T) { //nolint:paralleltest // t.Chdir 改变整个进程的工作目录。
+	root := conformanceRoot(t)
+	t.Chdir(t.TempDir())
+
+	for range 5 {
+		if err := os.Mkdir("nested", 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Chdir("nested")
+
+		if got := conformanceRoot(t); got != root {
+			t.Fatalf("语料路径随工作目录变化: %s != %s", got, root)
+		}
+	}
+}
+
+func TestConformanceSuite(t *testing.T) {
+	t.Parallel()
+
+	results, fails, err := RunSuite(conformanceRoot(t))
 	if err != nil {
 		t.Fatal(err)
 	}

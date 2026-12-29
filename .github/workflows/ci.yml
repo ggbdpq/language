@@ -53,7 +53,7 @@ jobs:
         run: rm -- "$LINT_CONFIG"
       - name: go test
         working-directory: impls/go
-        run: go test ./... -count=1
+        run: go test -tags=integration ./... -count=1
 
   typescript-test:
     runs-on: ubuntu-latest

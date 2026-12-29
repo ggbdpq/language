@@ -417,7 +417,8 @@ func (p *Parser) parseStmt() (Stmt, error) {
 			return nil, err
 		}
 
-		if p.accept(Assign) {
+		if op := p.cur().Kind; op == Assign || op == PlusAssign || op == MinusAssign || op == StarAssign || op == SlashAssign {
+			p.next()
 			if err := checkTarget(e); err != nil {
 				return nil, err
 			}
@@ -427,22 +428,7 @@ func (p *Parser) parseStmt() (Stmt, error) {
 				return nil, err
 			}
 
-			return &AssignStmt{Target: e, Val: v, Op: Assign, Line: t.Line, Sp: p.spanOf(t)}, nil
-		}
-
-		for _, op := range []Kind{PlusAssign, MinusAssign, StarAssign, SlashAssign} {
-			if p.accept(op) {
-				if err := checkTarget(e); err != nil {
-					return nil, err
-				}
-
-				v, err := p.parseExpr(0)
-				if err != nil {
-					return nil, err
-				}
-
-				return &AssignStmt{Target: e, Val: v, Op: op, Line: t.Line, Sp: p.spanOf(t)}, nil
-			}
+			return &AssignStmt{Target: e, Val: v, Op: op, Line: t.Line, Sp: p.spanOf(t)}, nil
 		}
 
 		return &ExprStmt{X: e, Line: t.Line, Sp: p.spanOf(t)}, nil
@@ -596,9 +582,20 @@ func (p *Parser) parseFuncRest(startTok Token, recv *Param, name string) (*FnDec
 		}
 	}
 
-	body, err := p.parseBlock()
-	if err != nil {
-		return nil, err
+	var body []Stmt
+
+	if arrow := p.cur(); ret != nil && p.accept(Arrow) {
+		val, err := p.parseExpr(0)
+		if err != nil {
+			return nil, err
+		}
+
+		body = []Stmt{&ReturnStmt{Val: val, Line: arrow.Line, Sp: p.spanOf(arrow), Arrow: true}}
+	} else {
+		body, err = p.parseBlock()
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	return &FnDecl{Name: name, Recv: recv, TypeParams: tps, Params: params, Ret: ret, Body: body, Line: startTok.Line, Sp: p.spanOf(startTok)}, nil
@@ -915,7 +912,8 @@ func (p *Parser) parseType() (TypeEx, error) {
 
 // —— 表达式（Pratt） ——
 
-func precOf(k Kind) int {
+// Precedence 返回中缀运算符的优先级，供解析和格式化共用。
+func Precedence(k Kind) int {
 	switch k {
 	case Or:
 		return 1
@@ -939,6 +937,7 @@ func precOf(k Kind) int {
 }
 
 func (p *Parser) parseExpr(minPrec int) (Expr, error) {
+	start := p.cur()
 	left, err := p.parseUnary()
 	if err != nil {
 		return nil, err
@@ -947,7 +946,34 @@ func (p *Parser) parseExpr(minPrec int) (Expr, error) {
 	for {
 		t := p.cur()
 
-		prec := precOf(t.Kind)
+		if minPrec == 0 && p.accept(Pipe) {
+			if !p.at(TokIdent) {
+				return nil, p.errAt(p.cur(), "|> 后须为函数名")
+			}
+
+			stage, err := p.parseExpr(1)
+			if err != nil {
+				return nil, err
+			}
+
+			callee := stage
+			args := []Expr{left}
+
+			if call, ok := stage.(*CallEx); ok {
+				callee = call.Callee
+				args = append(args, call.Args...)
+			}
+
+			if _, ok := callee.(*Ident); !ok {
+				return nil, p.errAt(t, "|> 右侧须为函数名或具名调用")
+			}
+
+			left = &CallEx{Callee: callee, Args: args, Line: t.Line, Sp: p.spanOf(start), Pipe: true}
+
+			continue
+		}
+
+		prec := Precedence(t.Kind)
 		if prec == 0 || prec < minPrec {
 			return left, nil
 		}
@@ -1211,8 +1237,8 @@ func (p *Parser) parsePrimary() (Expr, error) {
 		}
 
 		return &FnLit{TypeParams: fn.TypeParams, Params: fn.Params, Ret: fn.Ret, Body: fn.Body, Line: t.Line, Sp: p.spanOf(t)}, nil
-	case KwMatch:
-		return p.parseMatch()
+	case KwMatch, KwIf:
+		return p.parseChoice()
 	case EOF:
 		return nil, p.errAt(t, "表达式意外结束")
 	default:
@@ -1261,8 +1287,8 @@ func (p *Parser) parseStructLit(startTok Token) (Expr, error) {
 	return &StructLit{TypeName: name, Fields: fields, Line: line, Sp: p.spanOf(startTok)}, nil
 }
 
-func (p *Parser) parseMatch() (Expr, error) {
-	t := p.next() // match
+func (p *Parser) parseChoice() (Expr, error) {
+	t := p.next()
 	p.noStruct++
 	scrut, err := p.parseExpr(0)
 	p.noStruct--
@@ -1273,6 +1299,10 @@ func (p *Parser) parseMatch() (Expr, error) {
 
 	if _, err := p.expect(LBrace); err != nil {
 		return nil, err
+	}
+
+	if t.Kind == KwIf {
+		return p.parseConditional(t, scrut)
 	}
 
 	var arms []Arm
@@ -1314,6 +1344,50 @@ func (p *Parser) parseMatch() (Expr, error) {
 	}
 
 	return &MatchEx{Scrut: scrut, Arms: arms, Line: t.Line, Sp: p.spanOf(t)}, nil
+}
+
+// 已消费首个左花括号。按 true 和通配两臂展开，保留原语法供检查和格式化。
+func (p *Parser) parseConditional(start Token, cond Expr) (Expr, error) {
+	yes, err := p.valueArm(&LitPat{Val: &BoolLit{Val: true, Line: start.Line}, Line: start.Line})
+	if err != nil {
+		return nil, err
+	}
+
+	p.skipNl()
+
+	other, err := p.expect(KwElse)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := p.expect(LBrace); err != nil {
+		return nil, err
+	}
+
+	no, err := p.valueArm(&WildPat{Line: other.Line})
+	if err != nil {
+		return nil, err
+	}
+
+	return &MatchEx{Conditional: true, Scrut: cond, Arms: []Arm{yes, no}, Line: start.Line, Sp: p.spanOf(start)}, nil
+}
+
+func (p *Parser) valueArm(pat Pat) (Arm, error) {
+	p.skipNl()
+
+	t := p.cur()
+
+	body, err := p.parseExpr(0)
+	if err != nil {
+		return Arm{}, err
+	}
+
+	arm := Arm{Pat: pat, Body: body, Line: t.Line, Sp: p.spanOf(t)}
+	p.skipNl()
+
+	_, err = p.expect(RBrace)
+
+	return arm, err
 }
 
 func (p *Parser) parsePattern() (Pat, error) {

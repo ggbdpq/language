@@ -1,0 +1,9 @@
+fn min(a: int, b: int): int => if a < b { a } else { b }
+
+fn checkout(goods: int, coupon: int, tier: int): int {
+    if goods == 0 { return 0 }
+    let discount = if tier == 1 { min(goods / 10, 3000) } else { 0 }
+    let net = goods - discount
+    let shipping = if net >= 9900 { 0 } else { 600 }
+    return net - min(coupon, net) + shipping
+}

@@ -15,7 +15,7 @@ public enum TokenKind
     Plus, Minus, Star, Slash, Percent,
     Eq, EqEq, Ne, Lt, Le, Gt, Ge, AndAnd, OrOr, Not, And, Or, Xor, Shl, Shr,
     PlusEq, MinusEq, StarEq, SlashEq,
-    Question, Dot, DotDot, Comma, Colon, FatArrow,
+    Question, Dot, DotDot, Comma, Colon, FatArrow, Pipe,
     LParen, RParen, LBrace, RBrace, LBracket, RBracket,
 }
 
@@ -83,6 +83,7 @@ public static class TokenKinds
         TokenKind.Comma => ",",
         TokenKind.Colon => ":",
         TokenKind.FatArrow => "=>",
+        TokenKind.Pipe => "|>",
         TokenKind.LParen => "(",
         TokenKind.RParen => ")",
         TokenKind.LBrace => "{",
@@ -125,7 +126,7 @@ public static class TokenKinds
         TokenKind.Plus or TokenKind.Minus or TokenKind.Star or TokenKind.Slash or TokenKind.Percent or
         TokenKind.Eq or TokenKind.EqEq or TokenKind.Ne or TokenKind.Lt or TokenKind.Le or
         TokenKind.Gt or TokenKind.Ge or TokenKind.AndAnd or TokenKind.OrOr or TokenKind.Comma or
-        TokenKind.Colon or TokenKind.FatArrow or TokenKind.Dot or TokenKind.DotDot or
+        TokenKind.Colon or TokenKind.FatArrow or TokenKind.Pipe or TokenKind.Dot or TokenKind.DotDot or
         TokenKind.LParen or TokenKind.LBracket or TokenKind.LBrace;
 }
 

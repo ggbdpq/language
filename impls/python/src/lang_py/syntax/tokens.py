@@ -73,6 +73,7 @@ class K(Enum):
     COMMA = auto()
     COLON = auto()
     ARROW = auto()  # =>
+    PIPE = auto()
     LPAREN = auto()
     RPAREN = auto()
     LBRACE = auto()
@@ -105,7 +106,7 @@ _KIND_NAMES: dict[K, str] = {
     K.BIT_OR: "|", K.XOR: "^", K.SHL: "<<", K.SHR: ">>",
     K.PLUS_ASSIGN: "+=", K.MINUS_ASSIGN: "-=", K.STAR_ASSIGN: "*=", K.SLASH_ASSIGN: "/=",
     K.QUESTION: "?", K.DOT: ".", K.DOT2: "..", K.COMMA: ",", K.COLON: ":",
-    K.ARROW: "=>", K.LPAREN: "(", K.RPAREN: ")", K.LBRACE: "{", K.RBRACE: "}",
+    K.ARROW: "=>", K.PIPE: "|>", K.LPAREN: "(", K.RPAREN: ")", K.LBRACE: "{", K.RBRACE: "}",
     K.LBRACKET: "[", K.RBRACKET: "]",
 }
 
@@ -119,7 +120,7 @@ def is_cont(k: K) -> bool:
     return k in {
         K.PLUS, K.MINUS, K.STAR, K.SLASH, K.PERCENT,
         K.ASSIGN, K.EQ, K.NEQ, K.LT, K.LE, K.GT, K.GE,
-        K.AND, K.OR, K.COMMA, K.COLON, K.ARROW, K.DOT, K.DOT2,
+        K.AND, K.OR, K.COMMA, K.COLON, K.ARROW, K.PIPE, K.DOT, K.DOT2,
         K.LPAREN, K.LBRACKET, K.LBRACE,
     }
 

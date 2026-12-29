@@ -894,7 +894,7 @@ internal sealed class Checker : ITypeCtx
         return TypeTables.Invalid;
     }
 
-    private void RequireBool(Expr e, string what)
+    private TypeId RequireBool(Expr e, string what)
     {
         var t = Infer(e);
         if (Ops.IsConcrete(Tables, t) && Tables.Data(t) is not TypeData.Bool)
@@ -902,6 +902,7 @@ internal sealed class Checker : ITypeCtx
             var ts = Ops.TypeStr(Tables, t);
             Err(e.Span, DiagnosticCode.E3011, $"{what}须为 bool，得到 {ts}");
         }
+        return t;
     }
 
     // ———— 调用———
@@ -1207,7 +1208,7 @@ internal sealed class Checker : ITypeCtx
     private TypeId InferMatch(Expr e)
     {
         if (e is not Expr.Match match) return TypeTables.Unknown;
-        var scrut = Infer(match.Scrutinee);
+        var scrut = match.Conditional ? RequireBool(match.Scrutinee, "if 条件") : Infer(match.Scrutinee);
         var (kind, ok) = ClassifyMatch(e);
         _matchKind.Set(e, kind);
         if (!ok)

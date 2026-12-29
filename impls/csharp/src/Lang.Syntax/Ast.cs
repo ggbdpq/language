@@ -162,6 +162,7 @@ public abstract record Expr
     /// <summary>match 表达式（PARSE-005）。</summary>
     public sealed record Match(Span Sp, Expr Scrutinee, IReadOnlyList<Arm> Arms) : Expr
     {
+        public bool Conditional { get; init; }
         public override Span Span => Sp;
     }
 

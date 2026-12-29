@@ -820,11 +820,12 @@ class Checker {
     return Invalid;
   }
 
-  private requireBool(e: Expr, what: string): void {
+  private requireBool(e: Expr, what: string): Type {
     const t = this.infer(e);
     if (isConcrete(t) && t.kind !== "bool") {
       this.errf(e.line, E3011, `${what}须为 bool，得到 ${typeStr(t)}`);
     }
+    return t;
   }
 
   // ———— 调用 ————
@@ -1034,7 +1035,7 @@ class Checker {
   // ———— match ————
 
   private inferMatch(x: MatchEx): Type {
-    const scrut = this.infer(x.scrut);
+    const scrut = x.conditional ? this.requireBool(x.scrut, "if 条件") : this.infer(x.scrut);
     const [kind, ok] = this.classifyMatch(x);
     this.matchKind.set(x, kind);
     if (!ok) return Unknown; // 分类已报错（混用/字面量臂），不再叠加穷尽诊断

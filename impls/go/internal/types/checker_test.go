@@ -304,6 +304,36 @@ func Test赋值顶层问号放行(t *testing.T) {
 	wantDiagCodes(t, res, E3005)
 }
 
+func TestConditionalTypes(t *testing.T) {
+	t.Parallel()
+
+	for expr, code := range map[string]string{
+		"if 1 { 1 } else { 0 }":        E3011,
+		"if true { 1 } else { \"0\" }": E3001,
+	} {
+		res, _ := checkSrc(t, "fn main() { let value = "+expr+" }")
+		wantDiagCodes(t, res, code)
+	}
+}
+
+func TestTryScopeProperties(t *testing.T) {
+	t.Parallel()
+
+	const head = "fn id(x: int): Result[int, error] => Ok(x)\nfn g()"
+
+	for _, op := range []string{"", "x = ", "x += ", "x -= ", "x *= ", "x /= "} {
+		for depth := range 5 {
+			body := "{ var x = 3\nlet label = \"ok\"\n" + strings.Repeat("if true { let label = 1\n", depth) +
+				op + "(2 |> id)?\n" + strings.Repeat("}\n", depth) + "let result: string = label\n"
+			valid, _ := checkSrc(t, head+": Result[int, error] "+body+"return Ok(x) }")
+			wantDiagCodes(t, valid)
+
+			invalid, _ := checkSrc(t, head+" "+body+"}")
+			wantDiagCodes(t, invalid, E3005)
+		}
+	}
+}
+
 // ———— 契约点：ADR-0005 扩展（2026-09-27）：表达式语句顶层 ? ————
 
 func Test表达式语句顶层问号放行(t *testing.T) {

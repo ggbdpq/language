@@ -246,6 +246,9 @@ class _Formatter:
             is_ = [self.expr(el, 0, indent) for el in e.items]
             return "[" + ", ".join(is_) + "]"
         if isinstance(e, A.MatchEx):
+            if e.conditional:
+                yes, no = (self.expr(arm.body, 0, indent) for arm in e.arms)
+                return f"if {self.expr(e.scrut, 0, indent)} {{ {yes} }} else {{ {no} }}"
             b = ["match " + self.expr(e.scrut, 0, indent) + " {"]
             for arm in e.arms:
                 b.append(_INDENT * (indent + 1) + f"{self.pat(arm.pat)} => "

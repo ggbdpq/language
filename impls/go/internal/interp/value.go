@@ -2,7 +2,9 @@ package interp
 
 import (
 	"fmt"
+	"iter"
 	"lang-go/internal/syntax"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -26,6 +28,34 @@ type (
 )
 
 type RangeVal struct{ Lo, Hi int64 }
+
+// Items 返回 for-in 的顺序迭代器，非可迭代值返回 nil。
+func Items(v Value) iter.Seq[Value] {
+	switch x := v.(type) {
+	case *ArrVal:
+		return slices.Values(x.Items)
+	case *MapVal:
+		return slices.Values(x.Keys())
+	case StrVal:
+		return func(yield func(Value) bool) {
+			for _, r := range x {
+				if !yield(StrVal(string(r))) {
+					return
+				}
+			}
+		}
+	case *RangeVal:
+		return func(yield func(Value) bool) {
+			for i := x.Lo; i < x.Hi; i++ {
+				if !yield(IntVal(i)) {
+					return
+				}
+			}
+		}
+	}
+
+	return nil
+}
 
 // ArrVal 切片：引用语义.
 type ArrVal struct{ Items []Value }
@@ -173,20 +203,20 @@ func (e *Env) lookup(name string) (*cell, bool) {
 
 // —— 值语义与比较 ——
 
-// copyValue 落实 struct 值语义：struct 递归拷贝、enum 载荷递归拷贝；slice/map 共享（spec §3.7）.
-func copyValue(v Value) Value {
+// CopyValue 落实 struct 值语义：struct 递归拷贝、enum 载荷递归拷贝；slice/map 共享（spec §3.7）.
+func CopyValue(v Value) Value {
 	switch x := v.(type) {
 	case *StructVal:
 		fs := make([]Value, len(x.Fields))
 		for i, f := range x.Fields {
-			fs[i] = copyValue(f)
+			fs[i] = CopyValue(f)
 		}
 
 		return &StructVal{Def: x.Def, Fields: fs}
 	case *EnumVal:
 		ps := make([]Value, len(x.Payloads))
 		for i, p := range x.Payloads {
-			ps[i] = copyValue(p)
+			ps[i] = CopyValue(p)
 		}
 
 		return &EnumVal{Def: x.Def, Case: x.Case, Payloads: ps}

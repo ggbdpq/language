@@ -495,8 +495,19 @@ impl<'a> Formatter<'a> {
                 format!("[{is_str}]")
             }
             Expr::Match {
-                scrutinee, arms, ..
+                scrutinee,
+                arms,
+                conditional,
+                ..
             } => {
+                if *conditional {
+                    return format!(
+                        "if {} {{ {} }} else {{ {} }}",
+                        self.expr(scrutinee, 0, indent),
+                        self.expr(&arms[0].body, 0, indent),
+                        self.expr(&arms[1].body, 0, indent)
+                    );
+                }
                 let mut b = format!("match {} {{\n", self.expr(scrutinee, 0, indent));
                 for arm in arms {
                     b.push_str(&INDENT.repeat(indent + 1));

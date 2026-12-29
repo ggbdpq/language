@@ -697,15 +697,6 @@ class Gen {
   private emitForIn(st: Extract<IrStmt, { kind: "for_in" }>): void {
     if (st.iterKind === "range") {
       this.localGo.set(st.variable, "int64");
-      // 区间经绑定（let r = a..b; for i in r）与字面量两条路径
-      if (st.iter.kind === "range") {
-        const lo = this.expr(st.iter.lo);
-        const hi = this.expr(st.iter.hi);
-        this.w(`for ${st.variable.name} := ${lo}; ${st.variable.name} < ${hi}; ${st.variable.name}++ {`);
-        this.emitBlock(st.body);
-        this.w("}");
-        return;
-      }
       const rv = this.expr(st.iter);
       const tmp = this.newTmp();
       this.w(`${tmp} := ${rv}`);

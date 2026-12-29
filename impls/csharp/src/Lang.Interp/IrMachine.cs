@@ -36,14 +36,6 @@ public sealed class IrMachine : TaskExec
         public Place? Place { get; } = place;
     }
 
-    /// <summary>for-in 迭代器状态（IterNew 快照；box 槽引用为键）。</summary>
-    private sealed class IterState(IReadOnlyList<Value> items)
-    {
-        public IReadOnlyList<Value> Items { get; } = items;
-
-        public int Pos { get; set; }
-    }
-
     private readonly IrProgram _program;
     private readonly Machine _machine = new();
     /// <summary>StructId → 运行时 StructDefId（装载序 = 声明序）。</summary>
@@ -51,7 +43,7 @@ public sealed class IrMachine : TaskExec
     /// <summary>EnumId → 运行时 EnumDefId。</summary>
     private readonly List<EnumDefId> _enumIds = [];
     /// <summary>活跃迭代器（box 槽环境 id → 状态）。</summary>
-    private readonly Dictionary<EnvId, IterState> _iters = new();
+    private readonly Dictionary<EnvId, IEnumerator<Value>> _iters = new();
     private OutputSink _sink = new StdoutSink();
 
     /// <summary>装载程序：登记 struct/enum 定义、函数名与全局槽位。
@@ -1062,7 +1054,7 @@ public sealed class IrMachine : TaskExec
                         return RtResult<BlockId?>.Fail(d.Error!);
                     }
 
-                    var items = SnapshotItems(d.Value);
+                    var items = _machine.IterItems(d.Value);
                     if (!items.IsOk)
                     {
                         return RtResult<BlockId?>.Fail(items.Error!);
@@ -1076,7 +1068,7 @@ public sealed class IrMachine : TaskExec
                         return RtResult<BlockId?>.Fail(def.Error!);
                     }
 
-                    _iters[boxEnv] = new IterState(items.Value);
+                    _iters[boxEnv] = items.Value.GetEnumerator();
                     stack.Add(new StackVal(
                         new Value.Ref(new Place.Var(boxEnv, 0)), null));
                     return RtResult<BlockId?>.Ok(null);
@@ -1100,13 +1092,13 @@ public sealed class IrMachine : TaskExec
                         return RtResult<BlockId?>.Fail(RtError.Internal("迭代器状态丢失"));
                     }
 
-                    if (state.Pos < state.Items.Count)
+                    if (state.MoveNext())
                     {
-                        var v = state.Items[state.Pos];
-                        state.Pos++;
-                        return Ok1(stack, v);
+                        return Ok1(stack, state.Current);
                     }
 
+                    state.Dispose();
+                    _iters.Remove(handle.Env);
                     return RtResult<BlockId?>.Ok(next.Done);
                 }
 
@@ -1424,21 +1416,6 @@ public sealed class IrMachine : TaskExec
     /// <summary><see cref="TaskExec"/> 面：Spawn/Recv 协作点的 Task 体执行（返回值被调度器丢弃）。</summary>
     RtResult<Value> TaskExec.Call(Machine machine, FunctionId func, IReadOnlyList<Value> args) =>
         CallFunction(func.Value, args, null);
-
-    /// <summary>迭代元素快照（数组索引序/映射插入序键/字符串码点序/区间半开）。</summary>
-    private RtResult<IReadOnlyList<Value>> SnapshotItems(Value v) => v switch
-    {
-        Value.Slice s => _machine.Heap.Slice(s.Id).Map<IReadOnlyList<Value>>(items => items.ToList()),
-        Value.Map m => _machine.Heap.MapKeys(m.Id),
-        Value.Str str => RtResult<IReadOnlyList<Value>>.Ok(
-            str.V.EnumerateRunes().Select(r => new Value.Str(r.ToString())).ToList()),
-        Value.Range r => RtResult<IReadOnlyList<Value>>.Ok(
-            r.Hi > r.Lo
-                ? Enumerable.Range(0, checked((int)(r.Hi - r.Lo))).Select(i => (Value)new Value.Int(r.Lo + i)).ToList()
-                : []),
-        var other => RtResult<IReadOnlyList<Value>>.Fail(new RtError(
-            RtErrorKind.NotIterable, $"{other.TypeHint()} 不可迭代")),
-    };
 
     /// <summary>索引合法性（RUNTIME-INDEX-001）：须为 int 且 0 &lt;= i &lt; len。</summary>
     private static RtResult<uint> IntIndex(Value v, int len)

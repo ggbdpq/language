@@ -840,6 +840,7 @@ impl<'a> Builder<'a> {
                 span,
                 scrutinee,
                 arms,
+                ..
             } => {
                 let meta = with_ty_opt(self.node(*span), ty);
                 let scrut = self.expr(scrutinee)?;

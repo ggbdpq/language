@@ -17,8 +17,10 @@ import (
 	"lang-go/internal/format"
 	"lang-go/internal/gen"
 	"lang-go/internal/genjs"
+	"lang-go/internal/genwasm"
 	"lang-go/internal/graph"
 	"lang-go/internal/interp"
+	"lang-go/internal/ir"
 	"lang-go/internal/load"
 	"lang-go/internal/pipeline"
 	"lang-go/internal/refactor"
@@ -95,7 +97,7 @@ func cliMain() int {
 			target = args[1]
 		}
 
-		return runBuild(target)
+		return runBuild(target, !hasFlag(args[1:], "--no-opt"))
 	case "version", "--version", "-v":
 		fmt.Println("lang-go", version)
 		return 0
@@ -111,7 +113,7 @@ func cliMain() int {
 }
 
 func usage() {
-	fmt.Print(`lang-go ` + version + ` — 三路执行个人语言（解释器 / →Go / →JS）
+	fmt.Print(`lang-go ` + version + ` — 个人语言（解释器 / →Go / →JS / →Wasm）
 
 用法:
   lang-go            启动 REPL（:quit 退出，:help 帮助）
@@ -129,6 +131,8 @@ func usage() {
                      全管线验证（parse→…→四路差分一致）+ conformance 套件同为 runner contract 入口
   lang-go fmt        就地格式化当前目录 .lang-go
   lang-go build      语义检查后写 out/main.go（build js 写 out/main.mjs）
+  lang-go build wasm [--no-opt]
+                     检查纯函数与除数，直接写 out/main.wasm（--no-opt 关闭递推优化）
   lang-go bind       生成 extern "go" 声明草案（bind.d/）
   lang-go version    版本
 
@@ -150,9 +154,35 @@ func runBind() int {
 	return 0
 }
 
-// runBuild 静态检查 + 产物写入 out/（Q21）：lang-go build → out/main.go，
-// lang-go build js → out/main.mjs。写路径为常量，无用户输入参与。
-func runBuild(target string) int {
+// buildWasm 拒绝在降级时会丢失的脚本语句，防止悄悄跳过顶层副作用。
+func buildWasm(prog []syntax.Stmt, p *ir.Prog, optimize bool) int {
+	for _, stmt := range prog {
+		switch stmt.(type) {
+		case *syntax.FnDecl, *syntax.StructDecl, *syntax.EnumDecl, *syntax.ExternDecl, *syntax.LetStmt:
+		default:
+			fmt.Fprintln(os.Stderr, "Wasm 不支持顶层可执行语句")
+			return 1
+		}
+	}
+
+	data, err := genwasm.Compile(p, optimize)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Wasm 编译失败:", err)
+		return 1
+	}
+
+	if err := os.WriteFile(filepath.Join("out", "main.wasm"), data, 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, "写产物失败:", err)
+		return 1
+	}
+
+	fmt.Printf("out/main.wasm（%d 字节，%d 个导出函数）\n", len(data), len(p.Fns))
+
+	return 0
+}
+
+// runBuild 静态检查后写入 out/。写路径为常量，无用户输入参与。
+func runBuild(target string, optimize bool) int {
 	prog, _, err := load.Program(".", false)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "装载失败:", err)
@@ -173,6 +203,8 @@ func runBuild(target string) int {
 	}
 
 	switch target {
+	case "wasm":
+		return buildWasm(prog, p, optimize)
 	case "go":
 		src, err := gen.Transpile(p)
 		if err != nil {
@@ -205,7 +237,7 @@ func runBuild(target string) int {
 		return 0
 	}
 
-	fmt.Fprintln(os.Stderr, "未知目标:", target, "（可选 go / js）")
+	fmt.Fprintln(os.Stderr, "未知目标:", target, "（可选 go / js / wasm）")
 
 	return 2
 }

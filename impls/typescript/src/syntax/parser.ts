@@ -415,7 +415,10 @@ class Parser {
     const params = this.parseParams();
     let ret: TypeEx | undefined;
     if (this.accept(":")) ret = this.parseType();
-    const body = this.parseBlock();
+    const arrow = this.cur();
+    const body: Stmt[] = ret && this.accept("=>")
+      ? [{ kind: "return", val: this.parseExpr(0), line: arrow.line, span: this.spanOf(arrow) }]
+      : this.parseBlock();
     return {
       kind: "fn_decl",
       name,
@@ -572,9 +575,19 @@ class Parser {
   // —— 表达式（Pratt） ——
 
   private parseExpr(minPrec: number): Expr {
+    const start = this.cur();
     let left = this.parseUnary();
     for (;;) {
       const t = this.cur();
+      if (minPrec === 0 && this.accept("|>")) {
+        if (!this.at("ident")) throw this.errAt(this.cur(), "|> 后须为函数名");
+        const stage = this.parseExpr(1);
+        const callee = stage.kind === "call" ? stage.callee : stage;
+        if (callee.kind !== "ident") throw this.errAt(t, "|> 右侧须为函数名或具名调用");
+        const args: Expr[] = stage.kind === "call" ? [left, ...stage.args] : [left];
+        left = { kind: "call", callee, args, line: t.line, span: this.spanOf(start) };
+        continue;
+      }
       const prec = precOf(t.kind);
       if (prec === 0 || prec < minPrec) return left;
       this.next();
@@ -745,8 +758,9 @@ class Parser {
         };
         return fl;
       }
+      case "if":
       case "match":
-        return this.parseMatch();
+        return this.parseChoice();
       case "eof":
         throw this.errAt(t, "表达式意外结束");
       default:
@@ -774,8 +788,8 @@ class Parser {
     return sl;
   }
 
-  private parseMatch(): Expr {
-    const t = this.next(); // match
+  private parseChoice(): Expr {
+    const t = this.next();
     this.noStruct++;
     let scrut: Expr;
     try {
@@ -785,6 +799,24 @@ class Parser {
     }
     this.expect("{");
     const arms: Arm[] = [];
+    if (t.kind === "if") {
+      const start = { line: t.line, span: this.spanOf(t) };
+      const yes: Expr = { kind: "bool_lit", value: true, ...start };
+      const branch = (pat: Pat) => {
+        this.skipNl();
+        const pos = this.cur();
+        const body = this.parseExpr(0);
+        arms.push({ pat, body, line: pos.line, span: this.spanOf(pos) });
+        this.skipNl();
+        this.expect("}");
+      };
+      branch({ kind: "lit_pat", val: yes, ...start });
+      this.skipNl();
+      const other = this.expect("else");
+      this.expect("{");
+      branch({ kind: "wild_pat", line: other.line, span: this.spanOf(other) });
+      return { kind: "match", conditional: true, scrut, arms, line: t.line, span: this.spanOf(t) };
+    }
     for (;;) {
       this.skipNl();
       if (this.accept("}")) break;

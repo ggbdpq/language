@@ -452,7 +452,16 @@ impl Parser {
         } else {
             None
         };
-        let body = self.parse_block()?;
+        let body = if ret.is_some() && self.at(TokenKind::FatArrow) {
+            let arrow = self.next();
+            let value = Some(self.parse_expr(0)?);
+            vec![Stmt::Return {
+                span: self.span_of(&arrow),
+                value,
+            }]
+        } else {
+            self.parse_block()?
+        };
         Ok(Stmt::FnDecl {
             span: self.span_of(start_tok),
             name,
@@ -672,9 +681,29 @@ impl Parser {
     // —— 表达式（Pratt） ——
 
     fn parse_expr(&mut self, min_prec: u8) -> Result<Expr, Diagnostic> {
+        let start = self.cur().clone();
         let mut left = self.parse_unary()?;
         loop {
             let t = self.cur().clone();
+            if min_prec == 0 && self.accept(TokenKind::Pipe) {
+                if !self.at(TokenKind::Ident) {
+                    return Err(self.err_at(self.cur(), "|> 后须为函数名"));
+                }
+                let (callee, mut args) = match self.parse_expr(1)? {
+                    Expr::Call { callee, args, .. } => (callee, args),
+                    stage => (Box::new(stage), Vec::new()),
+                };
+                if !matches!(*callee, Expr::Ident { .. }) {
+                    return Err(self.err_at(&t, "|> 右侧须为函数名或具名调用"));
+                }
+                args.insert(0, left);
+                left = Expr::Call {
+                    span: self.span_of(&start),
+                    callee,
+                    args,
+                };
+                continue;
+            }
             let prec = prec_of(t.kind);
             if prec == 0 || prec < min_prec {
                 return Ok(left);
@@ -929,7 +958,7 @@ impl Parser {
                     body,
                 })
             }
-            TokenKind::Match => self.parse_match(),
+            TokenKind::Match | TokenKind::If => self.parse_choice(),
             TokenKind::Eof => Err(self.err_at(&t, "表达式意外结束")),
             _ => Err(self.err_at(&t, format!("意外的记号 {}", kind_name(t.kind)))),
         }
@@ -965,13 +994,40 @@ impl Parser {
         })
     }
 
-    fn parse_match(&mut self) -> Result<Expr, Diagnostic> {
-        let t = self.next(); // match
+    fn value_arm(&mut self, pat: Pat) -> Result<Arm, Diagnostic> {
+        self.skip_nl();
+        let start = self.cur().span;
+        let body = self.parse_expr(0)?;
+        let span = self.span_from(start);
+        self.skip_nl();
+        self.expect(TokenKind::RBrace)?;
+        Ok(Arm { span, pat, body })
+    }
+
+    fn parse_choice(&mut self) -> Result<Expr, Diagnostic> {
+        let t = self.next();
         self.no_struct += 1;
         let scrut = self.parse_expr(0);
         self.no_struct -= 1;
         let scrut = scrut?;
         self.expect(TokenKind::LBrace)?;
+        if t.kind == TokenKind::If {
+            let span = t.span;
+            let yes = self.value_arm(Pat::Lit {
+                span,
+                value: Expr::BoolLit { span, value: true },
+            })?;
+            self.skip_nl();
+            let other = self.expect(TokenKind::Else)?;
+            self.expect(TokenKind::LBrace)?;
+            let no = self.value_arm(Pat::Wild { span: other.span })?;
+            return Ok(Expr::Match {
+                span: self.span_of(&t),
+                conditional: true,
+                scrutinee: Box::new(scrut),
+                arms: vec![yes, no],
+            });
+        }
         let mut arms = Vec::new();
         loop {
             self.skip_nl();
@@ -997,6 +1053,7 @@ impl Parser {
         }
         Ok(Expr::Match {
             span: self.span_of(&t),
+            conditional: false,
             scrutinee: Box::new(scrut),
             arms,
         })

@@ -55,64 +55,20 @@ def init_kind(src: str, name: str) -> TK:
     return t.kind
 
 
-class TestADR0005赋值顶层问号:
-    def test_result函数内零诊断(self):
-        src = (
-            "fn f(): Result[int, error] { return Ok(1) }\n"
-            "fn g(): Result[int, error] {\n"
-            "var x = 0\n"
-            "x = f()?\n"
-            "return Ok(x)\n"
-            "}\n"
-            "fn main() { }"
-        )
-        assert codes_of(src) == []
-
-    def test复合赋值右值同规则(self):
-        src = (
-            "fn f(): Result[int, error] { return Ok(1) }\n"
-            "fn g(): Result[int, error] {\n"
-            "var x = 0\n"
-            "x += f()?\n"
-            "return Ok(x)\n"
-            "}\n"
-            "fn main() { }"
-        )
-        assert codes_of(src) == []
-
-    def test未注解result仍拒绝(self):
-        src = (
-            "fn f(): Result[int, error] { return Ok(1) }\n"
-            "fn g() {\n"
-            "var x = 0\n"
-            "x = f()?\n"
-            "}\n"
-            "fn main() { }"
-        )
-        assert codes_of(src) == ["E3005"]
-
-
-class TestADR0005扩展表达式语句顶层问号:
-    def test_result函数内零诊断(self):
-        src = (
-            "fn f(): Result[int, error] { return Ok(1) }\n"
-            "fn g(): Result[int, error] {\n"
-            "f()?\n"
-            "return Ok(0)\n"
-            "}\n"
-            "fn main() { }"
-        )
-        assert codes_of(src) == []
-
-    def test未注解result仍拒绝(self):
-        src = (
-            "fn f(): Result[int, error] { return Ok(1) }\n"
-            "fn g() {\n"
-            "f()?\n"
-            "}\n"
-            "fn main() { }"
-        )
-        assert codes_of(src) == ["E3005"]
+class TestADR0005顶层问号:
+    def test赋值与局部遮蔽(self):
+        head = "fn f(x: int): Result[int, error] => Ok(x)\nfn g()"
+        for op in ("", "x = ", "x += ", "x -= ", "x *= ", "x /= "):
+            for depth in range(5):
+                call = "(1 |> f)" if depth % 2 else "f(1)"
+                body = (
+                    '{ var x = 1\nlet a = "s"\n'
+                    + "if true { let a = 1\n" * depth
+                    + op + call + "?\n" + "}\n" * depth
+                    + "let result: string = a\n"
+                )
+                assert codes_of(head + ": Result[int, error] " + body + "return Ok(x) }") == []
+                assert codes_of(head + body + "}") == ["E3005"]
 
     def test语句内嵌套仍拒绝(self):
         src = (

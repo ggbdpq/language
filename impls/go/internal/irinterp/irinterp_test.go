@@ -6,9 +6,12 @@ package irinterp
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"lang-go/internal/format"
 	"lang-go/internal/interp"
 	"lang-go/internal/pipeline"
 	"lang-go/internal/syntax"
+	"strings"
 	"testing"
 )
 
@@ -35,6 +38,56 @@ func runBoth(t *testing.T, src string) (string, string) {
 	}
 
 	return ib.String(), ab.String()
+}
+
+// FuzzPipeline 比较独立手算结果、AST、IR 和格式化后的程序。
+func FuzzPipeline(f *testing.F) {
+	f.Add(int8(1), int8(9), int8(5), uint8(2))
+	f.Add(int8(2), int8(-2), int8(3), uint8(0))
+	f.Add(int8(-8), int8(1), int8(1), uint8(5))
+	f.Add(int8(-1), int8(2), int8(-1), uint8(1))
+	f.Fuzz(func(t *testing.T, lo, hi, stop int8, depth uint8) {
+		n := int(depth % 8)
+		src := fmt.Sprintf(`fn sub(x: int, y: int): int => x - y
+fn apply(f: fn(int): int, x: int): int => f(x)
+fn pick(): int {
+    for i in %d..%d {
+        while true { break }
+        if i == %d { return i + 2%s }
+    }
+    return 42
+}
+fn main() {
+    let twice = fn(x: int): int => x * 2
+    pick() |> twice |> println
+    (fn(x: int): int => x * 2) |> apply(pick()) |> println
+    (if true { pick() } else { 0 }) |> twice |> println
+}
+`, lo, hi, stop, strings.Repeat(" |> sub(3)", n))
+
+		value := 42
+		if lo <= stop && stop < hi {
+			value = int(stop) + 2 - n*3
+		}
+
+		want := strings.Repeat(fmt.Sprintln(2*value), 3)
+
+		formatted, err := format.Format(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if again, err := format.Format(formatted); err != nil || again != formatted || !strings.Contains(formatted, "=>") || !strings.Contains(formatted, "|>") {
+			t.Fatalf("格式化未保留语法或不幂等: %v\n%s\n%s", err, formatted, again)
+		}
+
+		for _, program := range []string{src, formatted} {
+			ir, ast := runBoth(t, program)
+			if ir != want || ast != want {
+				t.Fatalf("IR %q, AST %q, want %q\n%s", ir, ast, want, program)
+			}
+		}
+	})
 }
 
 func TestIrInterp对齐(t *testing.T) {
@@ -191,23 +244,24 @@ func (w failingOutput) Write([]byte) (int, error) { return 0, w.err }
 func TestRunPropagatesOutputError(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct{ name, source string }{
-		{name: "print", source: `fn main() { print("hello") }`},
-		{name: "println", source: `fn main() { println("hello") }`},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+	for _, name := range []string{"print", "println"} {
+		for depth := range 6 {
+			stmt := name + `("hello")`
+			src := "fn main() { " + strings.Repeat("if true { ", depth) + stmt + strings.Repeat(" }", depth+1)
 
-			prog, err := pipeline.Compile(tt.source)
+			a, err := pipeline.Analyze(src)
 			if err != nil {
 				t.Fatal(err)
 			}
 
 			want := errors.New("output unavailable")
-			if err := New(failingOutput{err: want}).Run(prog); !errors.Is(err, want) {
-				t.Fatalf("Run() error = %v, want output unavailable", err)
+
+			out := failingOutput{err: want}
+			for _, err := range []error{New(out).Run(a.Prog), interp.New(out).Run(a.AST)} {
+				if !errors.Is(err, want) {
+					t.Fatalf("%s: Run() error = %v, want output unavailable", src, err)
+				}
 			}
-		})
+		}
 	}
 }

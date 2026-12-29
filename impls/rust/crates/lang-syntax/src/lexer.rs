@@ -226,7 +226,7 @@ impl<'a> Lexer<'a> {
                 TokenKind::And
             }
             '|' => {
-                if two(self, '|', TokenKind::OrOr, "||") {
+                if two(self, '|', TokenKind::OrOr, "||") || two(self, '>', TokenKind::Pipe, "|>") {
                     return Ok(());
                 }
                 self.i += 1;

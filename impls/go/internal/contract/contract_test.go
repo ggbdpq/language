@@ -10,8 +10,46 @@ import (
 	"lang-go/internal/pipeline"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func FuzzReferencePositions(f *testing.F) {
+	f.Add(uint8(0), uint8(1))
+	f.Add(uint8(5), uint8(8))
+	f.Fuzz(func(t *testing.T, width, count uint8) {
+		head := "// " + strings.Repeat("中🦀", int(width)) + "\r\nfn 加(x: int): int => x + 1\nfn main() {\n"
+		line := "    0 |> 加 |> println\r\n"
+		n := 1 + int(count%32)
+
+		a := analyze(t, head+strings.Repeat(line, n)+"}\n")
+		for _, sym := range a.Res.Symbols {
+			if sym.Name != "加" {
+				continue
+			}
+
+			id := int(sym.ID)
+
+			refs := ReferencesEnvelope(a.AST, a.Res, id).References
+			if len(refs) != n {
+				t.Fatalf("got %d calls, want %d", len(refs), n)
+			}
+
+			for i, ref := range refs {
+				off := len([]rune(head)) + i*len([]rune(line)) + 9
+
+				want := Position{Line: 4 + i, Column: 10, Offset: off}
+				if ref.SymbolID != id || ref.ReferenceKind != "call" || ref.Span == nil || ref.Span.Start != want {
+					t.Fatalf("ref %v, want call at %v", ref, want)
+				}
+			}
+
+			return
+		}
+
+		t.Fatal("missing function")
+	})
+}
 
 const sampleSrc = `struct Point {
     x: int

@@ -652,18 +652,14 @@ mod tests {
         td.write("main.lang-go", "import \"./mid\"\nprintln(1)");
         td.write("mid/main.lang-go", "import \"./leaf\"\nprintln(2)");
         td.write("mid/leaf/main.lang-go", "println(3)");
-        // 经由同级目录折返进入模块根：root 携带 `..` 组件（td/mid/leaf/../.. ≡ td）
-        let detour = td
-            .path()
-            .join("mid")
-            .join("leaf")
-            .join("..")
-            .join("..")
-            .to_path_buf();
-        let prog = load(&detour, false).unwrap();
-        assert_eq!(
-            rels(&prog),
-            vec!["mid/leaf/main.lang-go", "mid/main.lang-go", "main.lang-go"]
-        );
+        let mut detour = td.path().to_path_buf();
+        for _ in 0..16 {
+            detour = detour.join("mid/leaf/../..");
+            let prog = load(&detour, false).unwrap();
+            assert_eq!(
+                rels(&prog),
+                vec!["mid/leaf/main.lang-go", "mid/main.lang-go", "main.lang-go"]
+            );
+        }
     }
 }

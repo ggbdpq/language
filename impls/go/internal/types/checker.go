@@ -368,9 +368,7 @@ func (c *checker) assign(st *syntax.AssignStmt) {
 			c.errf(st.Line, E3001, "不能把 %s 赋给 %s", valTy.String(), tgtTy.String())
 		}
 	case *syntax.FieldEx:
-		objTy := c.infer(tgt.Obj)
-
-		fTy := c.fieldType(objTy, tgt.Name, tgt.Line)
+		fTy := c.infer(tgt)
 		if st.Op != syntax.Assign {
 			c.checkCompound(st, fTy, valTy)
 			return

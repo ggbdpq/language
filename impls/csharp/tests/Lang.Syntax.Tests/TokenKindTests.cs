@@ -64,6 +64,7 @@ public class TokenKindTests
         (TokenKind.Comma, ","),
         (TokenKind.Colon, ":"),
         (TokenKind.FatArrow, "=>"),
+        (TokenKind.Pipe, "|>"),
         (TokenKind.LParen, "("),
         (TokenKind.RParen, ")"),
         (TokenKind.LBrace, "{"),
@@ -73,10 +74,10 @@ public class TokenKindTests
     ];
 
     [Fact]
-    public void KindNameCoversAll64Kinds()
+    public void KindNameCoversAllKinds()
     {
         var table = Table();
-        Assert.Equal(64, table.Length); // 契约 §3：64 类全列表
+        Assert.Equal(Enum.GetValues<TokenKind>().Length, table.Length);
         foreach (var (kind, name) in table)
             Assert.Equal(name, TokenKinds.KindName(kind));
     }
@@ -109,7 +110,7 @@ public class TokenKindTests
         [
             TokenKind.Plus, TokenKind.Minus, TokenKind.Star, TokenKind.Slash, TokenKind.Percent,
             TokenKind.Eq, TokenKind.EqEq, TokenKind.Ne, TokenKind.Lt, TokenKind.Le, TokenKind.Gt, TokenKind.Ge,
-            TokenKind.AndAnd, TokenKind.OrOr, TokenKind.Comma, TokenKind.Colon, TokenKind.FatArrow,
+            TokenKind.AndAnd, TokenKind.OrOr, TokenKind.Comma, TokenKind.Colon, TokenKind.FatArrow, TokenKind.Pipe,
             TokenKind.Dot, TokenKind.DotDot, TokenKind.LParen, TokenKind.LBracket, TokenKind.LBrace,
         ];
         foreach (var k in conts)

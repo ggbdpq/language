@@ -201,6 +201,7 @@ class MatchEx:
     arms: list[Arm]
     line: int
     span: Span
+    conditional: bool = False
 
 
 @dataclass(eq=False)

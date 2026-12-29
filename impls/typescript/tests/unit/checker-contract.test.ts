@@ -43,30 +43,18 @@ function initTypeOf(res: CheckResult, prog: readonly Stmt[], name: string): stri
 }
 
 describe("checker 契约点", () => {
-  it("ADR-0005：赋值右值位置的顶层 ? 合法", () => {
-    // 所在函数注解 Result → 零诊断
-    const ok1 =
-      "fn f(): Result[int, error] { return Ok(1) }\nfn g(): Result[int, error] {\nvar x = 0\nx = f()?\nreturn Ok(x)\n}\nfn main() { }";
-    expect(checkSource(ok1).map((d) => d.code)).toEqual([]);
-    // 复合赋值右值同规则
-    const ok2 =
-      "fn f(): Result[int, error] { return Ok(1) }\nfn g(): Result[int, error] {\nvar x = 0\nx += f()?\nreturn Ok(x)\n}\nfn main() { }";
-    expect(checkSource(ok2).map((d) => d.code)).toEqual([]);
-    // 所在函数未注解 Result 仍按 E3005 拒绝
-    const bad =
-      "fn f(): Result[int, error] { return Ok(1) }\nfn g() {\nvar x = 0\nx = f()?\n}\nfn main() { }";
-    expect(checkSource(bad).map((d) => d.code)).toEqual(["E3005"]);
+  it.each(["", "x = ", "x += ", "x -= ", "x *= ", "x /= "])("ADR-0005：顶层 %sf()? 与局部遮蔽", (op) => {
+    const head = "fn f(x: int): Result[int, error] => Ok(x)\nfn g()";
+    for (let depth = 0; depth <= 4; depth++) {
+      const call = depth % 2 ? "(1 |> f)" : "f(1)";
+      const body = '{ var x = 1\nlet a = "s"\n' + "if true { let a = 1\n".repeat(depth) +
+        op + call + "?\n" + "}\n".repeat(depth) + "let result: string = a\n";
+      expect(checkSource(head + ": Result[int, error] " + body + "return Ok(x) }")).toEqual([]);
+      expect(checkSource(head + body + "}").map((d) => d.code)).toEqual(["E3005"]);
+    }
   });
 
-  it("ADR-0005 扩展：表达式语句位置的顶层 ? 合法", () => {
-    // 所在函数注解 Result → 零诊断
-    const ok =
-      "fn f(): Result[int, error] { return Ok(1) }\nfn g(): Result[int, error] {\nf()?\nreturn Ok(0)\n}\nfn main() { }";
-    expect(checkSource(ok).map((d) => d.code)).toEqual([]);
-    // 所在函数未注解 Result 仍按 E3005 拒绝
-    const bad =
-      "fn f(): Result[int, error] { return Ok(1) }\nfn g() {\nf()?\n}\nfn main() { }";
-    expect(checkSource(bad).map((d) => d.code)).toEqual(["E3005"]);
+  it("ADR-0005：拒绝非顶层问号", () => {
     // 语句内嵌套（非顶层）仍按位置非法拒绝
     const nested =
       "fn f(): Result[int, error] { return Ok(1) }\nfn g(): Result[int, error] {\nf()? + 1\nreturn Ok(0)\n}\nfn main() { }";

@@ -18,7 +18,7 @@ import type {
 } from "../syntax/ast.js";
 import {
   boolV, caseIndex, copyValue, equals, fmtVal, mapGet, mapSet, strV, truthy, typeName, intV,
-  compare,
+  compare, iterItems,
   type Closure, type EnumDef, type StructDef, type Val,
 } from "./value.js";
 import { CORE_BUILTINS, makeStdlib } from "./builtin.js";
@@ -259,7 +259,7 @@ export class Interp {
         for (;;) {
           const t = this.cond(s.cond, env);
           if (!t) return;
-          this.execLoopBody(s.body, new Env(env));
+          if (this.execLoopBody(s.body, new Env(env))) return;
         }
 
       case "for_in":
@@ -313,12 +313,13 @@ export class Interp {
   }
 
   /** 执行循环体并消化 break/continue；return/err 信号向上抛 */
-  private execLoopBody(body: readonly Stmt[], env: Env): void {
+  private execLoopBody(body: readonly Stmt[], env: Env): boolean {
     try {
       this.execStmts(body, env);
+      return false;
     } catch (e) {
       if (e instanceof Signal && (e.sigKind === "break" || e.sigKind === "continue")) {
-        return;
+        return e.sigKind === "break";
       }
       throw e;
     }
@@ -332,31 +333,13 @@ export class Interp {
   }
 
   private execForIn(st: ForInStmt, env: Env): void {
-    const iter = this.eval(st.iter, env);
-    const items: Val[] = [];
-    switch (iter.k) {
-      case "arr":
-        items.push(...iter.items);
-        break;
-      case "map":
-        items.push(...iter.ks);
-        break;
-      case "str":
-        for (const r of iter.v) items.push(strV(r));
-        break;
-      case "range":
-        for (let i = iter.lo; i < iter.hi; i++) items.push(intV(i));
-        break;
-      default:
-        throw this.errf(st.line, `${typeName(iter)} 不可迭代`);
-    }
-    for (const item of items) {
+    for (const item of iterItems(this.eval(st.iter, env))) {
       const benv = new Env(env);
       if (st.variable !== "_") {
         const e = benv.define(st.variable, copyValue(item), false);
         if (e !== undefined) throw e;
       }
-      this.execLoopBody(st.body, benv);
+      if (this.execLoopBody(st.body, benv)) break;
     }
   }
 

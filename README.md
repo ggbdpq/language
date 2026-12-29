@@ -1,7 +1,7 @@
 # lang-go v1.0
 
 一门确定性、类型化、Agent 可操作的编程语言：源码可转译到 Go 与 JS 执行，
-拥有规范化的静态与动态语义、独立第二实现验证、151 个跨实现 Conformance Case。
+拥有规范化的静态与动态语义、五套独立实现和 152 个跨实现 Conformance Case。
 
 ```
 Human 写起来自然 → Compiler 裁决严格 → Agent 精确操作 → 实现由 Conformance 裁决
@@ -42,19 +42,39 @@ lang-go fmt          # 格式化
 lang-go verify       # 全管线 + 四路差分验证
 ```
 
+## 表达式函数与管道
+
+从当前工作树构建后，可以把下面的程序保存为 `main.lang-go`，执行 `lang-go run` 得到 `42`。
+
+```lang-go
+fn add(x: int, y: int): int => x + y
+fn main() {
+    let twice = fn(x: int): int => x * 2
+    20 |> add(1) |> twice |> println
+}
+```
+
+显式返回类型后的 `=>` 省去单个 `return` 的花括号。管道把左边的结果作为下一次调用的第一个参数，上例等价于 `println(twice(add(20, 1)))`。管道低于逻辑或，行尾的 `|>` 可续行。详见[语法规则](specs/grammar.md)和[带求值顺序检查的示例](conformance/syntax/expression-pipeline/main.lang-go)。
+
+五套实现都能运行这段代码。Go 格式化器会保留管道与表达式函数体，其他实现可以输出等价的嵌套调用和返回语句。验证范围见[回归性质](docs/regression-properties.md)、[区间边界证明](specs/control-flow.md)和[性能基准](specs/performance.md)。
+
+条件也可以直接产生值，例如 `let shipping = if net >= 9900 { 0 } else { 600 }`。五套实现都会保留这个写法。见[同一笔订单的 lang-go、Grace 和 Ichor 实现与实测](benchmarks/checkout/README.md)。
+
+[多商品购物车结算](benchmarks/cart/README.md)展示三种语言如何遍历商品、按顺序叠加优惠券和处理缺货，附原生执行耗时与逐单复测方法。
+
 ## 仓库结构
 
 | 目录 | 用途 |
 |------|------|
 | **语言实现** | 五个独立实现，收在 `impls/` 下 |
 | `impls/go/` | Go 参考实现（resolver → checker → HIR → IR + interp/gen/genjs/irinterp + contract/refactor） |
-| `impls/typescript/` | TypeScript 独立实现（同套件 151/151 全绿） |
-| `impls/python/` | Python 独立实现（151/151 全绿） |
-| `impls/rust/` | Rust 独立实现（151×4 四路差分全绿，L6 Full Independent Parity） |
-| `impls/csharp/` | C# 独立实现（151×4 四路差分全绿，L6 Full Independent Parity；UTF-16 对抗轴） |
+| `impls/typescript/` | TypeScript 独立实现 |
+| `impls/python/` | Python 独立实现 |
+| `impls/rust/` | Rust 独立实现（L6 Full Independent Parity） |
+| `impls/csharp/` | C# 独立实现（L6 Full Independent Parity，含 UTF-16 测试） |
 | **语言契约** | 跨实现共同真值 |
 | `specs/` | **唯一语义真值源**（11 主题规范 + Rule Catalog + versioning + performance） |
-| `conformance/` | **跨实现契约**（151 case，YAML manifest，四路差分） |
+| `conformance/` | **跨实现契约**（121 个运行样例，31 个诊断样例） |
 | `schemas/` | Agent Protocol JSON Schema |
 | **资料与基建** | |
 | `docs/` | 开发文档（计划 / ADR / 发布报告） |
@@ -70,6 +90,7 @@ lang-go verify       # 全管线 + 四路差分验证
 | `lang-go check --json` | 静态检查（稳定码 + ruleId） |
 | `lang-go fmt` | 格式化（幂等 + 注释 100% 保留） |
 | `lang-go build [js]` | 转译到 Go / JS |
+| `lang-go build wasm [--no-opt]` | Go 参考实现直接编译标量纯函数，见 [Wasm 示例与同机基准](impls/go/examples/wasm/README.md) |
 | `lang-go fix --safe` | 机械安全修复（事务闭环） |
 | `lang-go verify [--json]` | 全管线 + 四路差分验证 |
 | `lang-go inspect ... --json` | 语义图查询（symbols/callers/impact/effects…） |

@@ -149,6 +149,7 @@ pub enum Expr {
     /// match 表达式（PARSE-005）。
     Match {
         span: Span,
+        conditional: bool,
         scrutinee: Box<Expr>,
         arms: Vec<Arm>,
     },

@@ -1,0 +1,23 @@
+name: expression-pipeline
+category: syntax
+ruleIds:
+  - PARSE-007
+  - PARSE-008
+  - PARSE-009
+  - EVAL-CALL-002
+  - CTRL-WHILE-002
+  - CTRL-FORIN-003
+expect:
+  exitCode: 0
+  stdout: |
+    99
+    0
+    6
+    9
+    3
+    14
+    1
+    4
+    1
+    2
+  stderr: ""

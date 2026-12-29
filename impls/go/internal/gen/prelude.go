@@ -13,8 +13,8 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
-	"sync"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -30,7 +30,7 @@ type langGoStringer interface {
 // LangGoErr 对应 langGo 的 struct error { msg: string }
 type LangGoErr struct{ Msg string }
 
-func (e *LangGoErr) Error() string            { return e.Msg }
+func (e *LangGoErr) Error() string { return e.Msg }
 func (e *LangGoErr) langGoString(top bool) string {
 	return "error{msg: " + strconv.Quote(e.Msg) + "}"
 }
@@ -85,13 +85,20 @@ func (r LangGoRes[T]) langGoString(top bool) string {
 	return "Err(" + langGoFmt(r.e, false) + ")"
 }
 
-func LangGoOk[T any](v T) LangGoRes[T]        { return LangGoRes[T]{ok: true, v: v} }
+func LangGoOk[T any](v T) LangGoRes[T]         { return LangGoRes[T]{ok: true, v: v} }
 func LangGoResErr[T any](e error) LangGoRes[T] { return LangGoRes[T]{e: e} }
 
 // LangGoArr 对应 langGo 数组：引用语义，push 原位可见
 type LangGoArr[T any] struct{ Items []T }
 
 func (a *LangGoArr[T]) Push(vs ...T) { a.Items = append(a.Items, vs...) }
+
+func (a *LangGoArr[T]) at(i int64) *T {
+	if i < 0 || i >= int64(len(a.Items)) {
+		panic(fmt.Sprintf("索引 %d 越界（长度 %d）", i, len(a.Items)))
+	}
+	return &a.Items[i]
+}
 
 // LangGoLen/LangGoGet 让 langGoLen/langGoIndex 能经接口分派到任意元素类型的实例
 func (a *LangGoArr[T]) LangGoLen() int64 { return int64(len(a.Items)) }

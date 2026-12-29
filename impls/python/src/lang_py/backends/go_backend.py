@@ -539,14 +539,6 @@ class GoGen:
     def emit_for_in(self, st: I.ForIn) -> None:
         if st.kind == I.IterKind.RANGE:
             self.local_go[id(st.var)] = "int64"
-            # 区间经绑定（let r = a..b; for i in r）与字面量两条路径
-            if isinstance(st.iter, I.Range):
-                lo = self.expr(st.iter.lo)
-                hi = self.expr(st.iter.hi)
-                self.w(f"for {st.var.name} := {lo}; {st.var.name} < {hi}; {st.var.name}++ {{")
-                self.emit_block(st.body)
-                self.w("}")
-                return
             rv = self.expr(st.iter)
             tmp = self.new_tmp()
             self.w(f"{tmp} := {rv}")

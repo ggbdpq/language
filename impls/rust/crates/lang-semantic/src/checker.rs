@@ -1079,7 +1079,7 @@ impl<'a> Checker<'a> {
         TypeTables::INVALID
     }
 
-    fn require_bool(&mut self, e: &Expr, what: &str) {
+    fn require_bool(&mut self, e: &Expr, what: &str) -> TypeId {
         let t = self.infer(e);
         if is_concrete(&self.tables, t) && self.tables.data(t) != &TypeData::Bool {
             let ts = type_str(&self.tables, t);
@@ -1089,6 +1089,7 @@ impl<'a> Checker<'a> {
                 format!("{what}须为 bool，得到 {ts}"),
             );
         }
+        t
     }
 
     // ———— 调用 ————
@@ -1471,13 +1472,18 @@ impl<'a> Checker<'a> {
     fn infer_match(&mut self, e: &Expr) -> TypeId {
         let Expr::Match {
             span,
+            conditional,
             scrutinee,
             arms,
         } = e
         else {
             return TypeTables::UNKNOWN;
         };
-        let scrut = self.infer(scrutinee);
+        let scrut = if *conditional {
+            self.require_bool(scrutinee, "if 条件")
+        } else {
+            self.infer(scrutinee)
+        };
         let (kind, ok) = self.classify_match(e);
         self.match_kind.insert(expr_key(e), kind);
         if !ok {

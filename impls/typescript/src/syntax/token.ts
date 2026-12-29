@@ -45,6 +45,7 @@ export type TokenKind =
   | ">="
   | "&&"
   | "||"
+  | "|>"
   | "!"
   | "&"
   | "|"
@@ -183,6 +184,7 @@ export function isCont(k: TokenKind): boolean {
     case ">=":
     case "&&":
     case "||":
+    case "|>":
     case ",":
     case ":":
     case "=>":

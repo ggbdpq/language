@@ -311,14 +311,6 @@ class JsGen:
     def emit_for_in(self, st: I.ForIn) -> None:
         name = st.var.name
         if st.kind == I.IterKind.RANGE:
-            # 区间字面量与经绑定变量两条路径（for-in 区间半开）
-            if isinstance(st.iter, I.Range):
-                lo = self.expr(st.iter.lo)
-                hi = self.expr(st.iter.hi)
-                self.w(f"for (let {name} = {lo}; {name} < {hi}; {name}++) {{")
-                self.emit_block_typed(st.body, name)
-                self.w("}")
-                return
             rv = self.expr(st.iter)
             tmp = self.new_tmp()
             self.w(f"const {tmp} = {rv};")

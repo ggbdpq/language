@@ -351,6 +351,8 @@ public static class Formatter
                     return $"{{{string.Join(", ", x.Items.Select(it => $"{Expr(it.Key, 0, indent)}: {Expr(it.Value, 0, indent)}"))}}}";
                 case Expr.ArrLit x:
                     return $"[{string.Join(", ", x.Items.Select(el => Expr(el, 0, indent)))}]";
+                case Expr.Match { Conditional: true } x:
+                    return $"if {Expr(x.Scrutinee, 0, indent)} {{ {Expr(x.Arms[0].Body, 0, indent)} }} else {{ {Expr(x.Arms[1].Body, 0, indent)} }}";
                 case Expr.Match x:
                     {
                         var b = new System.Text.StringBuilder();

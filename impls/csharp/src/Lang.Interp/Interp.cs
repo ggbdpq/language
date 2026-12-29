@@ -346,8 +346,8 @@ public sealed class Interp : TaskExec
                             return RtResult.Ok;
                         }
 
-                        var r = RunLoopBody(body, _machine.Envs.Child(env));
-                        if (!r.IsOk)
+                        var r = RunLoopBody(body, _machine.Envs.Child(env), out var stop);
+                        if (stop || !r.IsOk)
                         {
                             return r;
                         }
@@ -390,14 +390,16 @@ public sealed class Interp : TaskExec
     }
 
     /// <summary>循环体执行的 break/continue 消化（while/for-in 共用）。</summary>
-    private RtResult RunLoopBody(IReadOnlyList<Stmt> body, EnvId benv)
+    private RtResult RunLoopBody(IReadOnlyList<Stmt> body, EnvId benv, out bool stop)
     {
+        stop = false;
         try
         {
             return ExecStmts(body, benv);
         }
         catch (Signal.BreakSig)
         {
+            stop = true;
             return RtResult.Ok;
         }
         catch (Signal.ContinueSig)
@@ -429,7 +431,7 @@ public sealed class Interp : TaskExec
             return deref.Ignore();
         }
 
-        var itemsR = SnapshotItems(deref.Value);
+        var itemsR = _machine.IterItems(deref.Value);
         if (!itemsR.IsOk)
         {
             return itemsR.Ignore();
@@ -449,8 +451,8 @@ public sealed class Interp : TaskExec
                 }
             }
 
-            var r = RunLoopBody(body, benv);
-            if (!r.IsOk)
+            var r = RunLoopBody(body, benv, out var stop);
+            if (stop || !r.IsOk)
             {
                 return r;
             }
@@ -458,21 +460,6 @@ public sealed class Interp : TaskExec
 
         return RtResult.Ok;
     }
-
-    /// <summary>迭代元素快照（数组索引序/映射插入序键/字符串码点序/区间半开）。</summary>
-    private RtResult<IReadOnlyList<Value>> SnapshotItems(Value v) => v switch
-    {
-        Value.Slice s => _machine.Heap.Slice(s.Id).Map<IReadOnlyList<Value>>(items => items.ToList()),
-        Value.Map m => _machine.Heap.MapKeys(m.Id),
-        Value.Str str => RtResult<IReadOnlyList<Value>>.Ok(
-            str.V.EnumerateRunes().Select(r => new Value.Str(r.ToString())).ToList()),
-        Value.Range r => RtResult<IReadOnlyList<Value>>.Ok(
-            r.Hi > r.Lo
-                ? Enumerable.Range(0, checked((int)(r.Hi - r.Lo))).Select(i => (Value)new Value.Int(r.Lo + i)).ToList()
-                : []),
-        var other => RtResult<IReadOnlyList<Value>>.Fail(new RtError(
-            RtErrorKind.NotIterable, $"{other.TypeHint()} 不可迭代")),
-    };
 
     private RtResult ExecSpawn(Expr call, EnvId env)
     {

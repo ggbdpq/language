@@ -187,7 +187,8 @@ class Interp:
                 self.exec_stmts(s.els, Env(env))
         elif isinstance(s, A.WhileStmt):
             while truthy(self.eval(s.cond, env)):
-                self.exec_loop_body(s.body, Env(env))
+                if self.exec_loop_body(s.body, Env(env)):
+                    break
         elif isinstance(s, A.ForInStmt):
             self.exec_for_in(s, env)
         elif isinstance(s, A.BreakStmt):
@@ -218,11 +219,14 @@ class Interp:
         else:
             raise self.errf(s.line, "未知语句")
 
-    def exec_loop_body(self, body: list[A.Stmt], env: Env) -> None:
+    def exec_loop_body(self, body: list[A.Stmt], env: Env) -> bool:
         try:
             self.exec_stmts(body, env)
-        except (SignalBreak, SignalContinue):
+        except SignalBreak:
+            return True
+        except SignalContinue:
             pass
+        return False
 
     def exec_for_in(self, st: A.ForInStmt, env: Env) -> None:
         it = self.eval(st.iter, env)
@@ -231,16 +235,17 @@ class Interp:
         elif isinstance(it, MapVal):
             items = it.keys_snapshot()
         elif isinstance(it, str):
-            items = list(it)
+            items = it
         elif isinstance(it, RangeVal):
-            items = list(range(it.lo, it.hi))
+            items = range(it.lo, it.hi)
         else:
             raise self.errf(st.line, f"{type_name(it)} 不可迭代")
         for item in items:
             benv = Env(env)
             if st.var != "_":
                 benv.define(st.var, copy_value(item), False)
-            self.exec_loop_body(st.body, benv)
+            if self.exec_loop_body(st.body, benv):
+                break
 
     def decl_fn(self, st: A.FnDecl, env: Env) -> None:
         if st.recv is not None:
