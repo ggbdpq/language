@@ -2,6 +2,7 @@
 // int 以 bigint 承载（int64 精确）；float 以 number 承载；
 // struct 拷贝、容器共享、map 保插入序；输出格式与 Go fmt 逐字节对齐。
 
+import { RtError } from "./errors.js";
 import type { FnDecl } from "../syntax/ast.js";
 import type { Interp } from "./interp.js";
 
@@ -107,6 +108,20 @@ export const floatV = (v: number): Val => ({ k: "float", v });
 export const boolV = (v: boolean): Val => ({ k: "bool", v });
 export const strV = (v: string): Val => ({ k: "str", v });
 export const unitV: Val = { k: "unit" };
+
+export function* iterItems(v: Val): Iterable<Val> {
+  switch (v.k) {
+    case "arr": yield* v.items.slice(); return;
+    case "map": yield* v.ks.slice(); return;
+    case "str":
+      for (const r of v.v) yield strV(r);
+      return;
+    case "range":
+      for (let i = v.lo; i < v.hi; i++) yield intV(i);
+      return;
+    default: throw new RtError(typeName(v) + " 不可迭代");
+  }
+}
 
 export function caseIndex(def: EnumDef, name: string): number {
   return def.cases.indexOf(name);

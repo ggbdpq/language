@@ -74,16 +74,9 @@ func RunCase(dir string) CaseResult {
 
 // runDifferential 四路执行 + 一致性断言.
 func runDifferential(c *Case, prog []syntax.Stmt, res CaseResult) CaseResult {
-	// 正确程序前提：前端必须零诊断
-	diags, _ := pipeline.CheckStmts(prog)
-	if len(diags) > 0 {
-		res.Note = "run 模式 case 前端诊断: " + pipeline.FormatDiags(diags)
-		return res
-	}
-
 	a, err := pipeline.AnalyzeStmts(prog)
 	if err != nil {
-		res.Note = "分析失败: " + err.Error()
+		res.Note = "run 模式 case 前端诊断: " + pipeline.FormatDiags(pipeline.Diagnostics(err))
 		return res
 	}
 

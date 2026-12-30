@@ -16,6 +16,8 @@ v0 解释器的边界（诚实声明）：不做静态类型检查（注解为�
 
 ## 上手
 
+编译供浏览器或 Node 调用的数值函数，可用 `lang-go build wasm`。它会检查除数是否非零，并加速符合条件的整数递推。[可运行示例与复测步骤](examples/wasm/README.md)包括与关闭优化的产物对比。
+
 ```bash
 cd vibe/labs/language/go
 go build -o lang-go.exe ./cmd/lang-go

@@ -163,7 +163,7 @@ func (it *Interp) execStmt(s syntax.Stmt, env *Env) error {
 			return nil
 		}
 
-		return env.define(st.Name, copyValue(v), st.Mutable)
+		return env.define(st.Name, CopyValue(v), st.Mutable)
 
 	case *syntax.AssignStmt:
 		return it.assign(st, env)
@@ -181,7 +181,7 @@ func (it *Interp) execStmt(s syntax.Stmt, env *Env) error {
 				return err
 			}
 
-			v = copyValue(av)
+			v = CopyValue(av)
 		}
 
 		return &signal{kind: sigReturn, val: v}
@@ -295,29 +295,15 @@ func (it *Interp) execForIn(st *syntax.ForInStmt, env *Env) error {
 		return err
 	}
 
-	var items []Value
-
-	switch x := iter.(type) {
-	case *ArrVal:
-		items = x.Items
-	case *MapVal:
-		items = x.Keys()
-	case StrVal:
-		for _, r := range string(x) {
-			items = append(items, StrVal(string(r)))
-		}
-	case *RangeVal:
-		for i := x.Lo; i < x.Hi; i++ {
-			items = append(items, IntVal(i))
-		}
-	default:
+	items := Items(iter)
+	if items == nil {
 		return it.errf(st.Line, "%s 不可迭代", typeName(iter))
 	}
 
-	for _, item := range items {
+	for item := range items {
 		benv := newEnv(env)
 		if st.Var != "_" {
-			if err := benv.define(st.Var, copyValue(item), false); err != nil {
+			if err := benv.define(st.Var, CopyValue(item), false); err != nil {
 				return err
 			}
 		}
@@ -473,7 +459,7 @@ func (it *Interp) evalAssignAddr(tgt syntax.Expr, env *Env) (*assignAddr, error)
 				return nil, err
 			}
 
-			elem := copyValue(arr.Items[i])
+			elem := CopyValue(arr.Items[i])
 			if _, ok := elem.(*StructVal); !ok {
 				return nil, it.errf(line, "只能给 struct 字段赋值，得到 %s", typeName(elem))
 			}
@@ -621,7 +607,7 @@ func (it *Interp) assign(st *syntax.AssignStmt, env *Env) error {
 		return err
 	}
 
-	v = copyValue(v)
+	v = CopyValue(v)
 
 	// 复合赋值：读旧值运算后写回（数组 += 是原位 push，单独处理）
 	if st.Op != syntax.Assign {
@@ -876,7 +862,7 @@ func (it *Interp) eval(e syntax.Expr, env *Env) (Value, error) {
 				return nil, err
 			}
 
-			fields[i] = copyValue(fv)
+			fields[i] = CopyValue(fv)
 		}
 
 		return &StructVal{Def: def, Fields: fields}, nil
@@ -895,7 +881,7 @@ func (it *Interp) eval(e syntax.Expr, env *Env) (Value, error) {
 				return nil, err
 			}
 
-			if err := m.Set(k, copyValue(v)); err != nil {
+			if err := m.Set(k, CopyValue(v)); err != nil {
 				return nil, it.errf(x.Line, "%s", err)
 			}
 		}
@@ -910,7 +896,7 @@ func (it *Interp) eval(e syntax.Expr, env *Env) (Value, error) {
 				return nil, err
 			}
 
-			items = append(items, copyValue(ev))
+			items = append(items, CopyValue(ev))
 		}
 
 		return &ArrVal{Items: items}, nil
@@ -1419,7 +1405,7 @@ func (it *Interp) evalCall(x *syntax.CallEx, env *Env) (Value, error) {
 					return nil, err
 				}
 
-				payloads = append(payloads, copyValue(av))
+				payloads = append(payloads, CopyValue(av))
 			}
 
 			return &EnumVal{Def: c.def, Case: c.idx, Payloads: payloads}, nil
@@ -1478,7 +1464,7 @@ func (it *Interp) evalArgs(exprs []syntax.Expr, env *Env) ([]Value, error) {
 			return nil, err
 		}
 
-		args = append(args, copyValue(v))
+		args = append(args, CopyValue(v))
 	}
 
 	return args, nil
@@ -1512,7 +1498,7 @@ func (it *Interp) callMethod(cl *Closure, recv Value, args []Value) (Value, erro
 	}
 
 	fenv := newEnv(cl.Env)
-	if err := fenv.define(cl.Decl.Recv.Name, copyValue(recv), false); err != nil {
+	if err := fenv.define(cl.Decl.Recv.Name, CopyValue(recv), false); err != nil {
 		return nil, err
 	}
 

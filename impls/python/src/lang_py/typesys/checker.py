@@ -589,10 +589,11 @@ class Checker:
                   f"{type_str(l)} 与 {type_str(r)} 不可做 {op_name(_BINARY_OP_NAMES.get(x.op, '?'))}（无隐式转换）")
         return INVALID
 
-    def require_bool(self, e: A.Expr, what: str) -> None:
+    def require_bool(self, e: A.Expr, what: str) -> Type:
         t = self.infer(e)
         if is_concrete(t) and t.kind != TK.BOOL:
             self.errf(e.line, E3011, f"{what}须为 bool，得到 {type_str(t)}")
+        return t
 
     # ———— 调用 ————
     def infer_call(self, x: A.CallEx) -> Type:
@@ -760,7 +761,7 @@ class Checker:
 
     # ———— match ————
     def infer_match(self, x: A.MatchEx) -> Type:
-        scrut = self.infer(x.scrut)
+        scrut = self.require_bool(x.scrut, "if 条件") if x.conditional else self.infer(x.scrut)
         kind, ok = self.classify_match(x)
         self.out.match_kind[id(x)] = kind
         if not ok:

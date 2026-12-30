@@ -4,7 +4,7 @@ using Lang.Syntax;
 namespace Lang.Formatter.Tests;
 
 /// <summary>
-/// 幂等矩阵（母本计划 Phase R23 硬契约）：conformance 16 分类 151 个 main.lang-go +
+/// 幂等矩阵（母本计划 Phase R23 硬契约）：conformance 16 分类 152 个 main.lang-go +
 /// dogfood/langalgo 全部 .lang-go，逐文件断言
 /// ① 首次解析零错误；② format → reparse → format 二次输出 == 首次（幂等）；
 /// ③ AST 形态（span 无关）相等（语义等价）；④ 同输入两次逐字节相等（确定性）；
@@ -56,7 +56,7 @@ public class IdempotencyMatrixTests
             $"{label} 末尾换行不稳定");
     }
 
-    // —— conformance：16 分类 151 个 main.lang-go ——
+    // —— conformance：16 分类 152 个 main.lang-go ——
 
     public static IEnumerable<object[]> ConformanceCases()
     {
@@ -72,9 +72,9 @@ public class IdempotencyMatrixTests
     public void ConformanceFileIsIdempotent(string path) => Matrix(File.ReadAllText(path), path);
 
     [Fact]
-    public void ConformanceCaseCountIs151()
+    public void ConformanceCaseCountIs152()
     {
-        Assert.Equal(151, ConformanceCases().Count());
+        Assert.Equal(152, ConformanceCases().Count());
     }
 
     // —— dogfood：langalgo 全部 .lang-go ——

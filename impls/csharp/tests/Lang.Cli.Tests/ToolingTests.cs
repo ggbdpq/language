@@ -95,7 +95,7 @@ public class ToolingTests
             Assert.Equal(goArtifact, File.ReadAllText(Path.Combine(dir, "out", "main.go")));
 
             // 未知目标 = 用法错误
-            var (codeBad, _, _) = RunCli("build", "wasm", dir);
+            var (codeBad, _, _) = RunCli("build", "unknown", dir);
             Assert.Equal(2, codeBad);
         }
         finally

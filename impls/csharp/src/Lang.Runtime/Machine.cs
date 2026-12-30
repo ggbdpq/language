@@ -127,6 +127,26 @@ public sealed class Machine
     /// <summary>&amp;x：对变量 cell 取引用（E3012 保证仅变量；解释器在静态面拒绝其余形态）。</summary>
     public Value TakeRef(EnvId env, uint slot) => new Value.Ref(new Place.Var(env, slot));
 
+    /// <summary>容器取快照，字符串和区间按需生成。端点均为 int64。</summary>
+    public RtResult<IEnumerable<Value>> IterItems(Value v) => v switch
+    {
+        Value.Slice s => Heap.Slice(s.Id).Map<IEnumerable<Value>>(items => items.ToList()),
+        Value.Map m => Heap.MapKeys(m.Id).Map<IEnumerable<Value>>(keys => keys),
+        Value.Str str => RtResult<IEnumerable<Value>>.Ok(
+            str.V.EnumerateRunes().Select(r => new Value.Str(r.ToString()))),
+        Value.Range r => RtResult<IEnumerable<Value>>.Ok(RangeItems(r)),
+        var other => RtResult<IEnumerable<Value>>.Fail(new RtError(
+            RtErrorKind.NotIterable, $"{other.TypeHint()} 不可迭代")),
+    };
+
+    private static IEnumerable<Value> RangeItems(Value.Range range)
+    {
+        for (long i = range.Lo; i < range.Hi; i++)
+        {
+            yield return new Value.Int(i);
+        }
+    }
+
     /// <summary>穿透引用链，返回最终使用值（操作数/条件/实参使用值时的自动解引用面）。</summary>
     public RtResult<Value> DerefValue(Value v) => DerefInner(v, 0);
 

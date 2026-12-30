@@ -306,7 +306,7 @@ func (b *builder) assignTarget(t syntax.Expr) Expr {
 		sym := b.res.Refs[x]
 		return &LocalRef{Node: b.node(x.Sp, x.Line, sym, b.symType(sym)), Name: x.Name}
 	case *syntax.FieldEx:
-		return &Field{Node: b.node(x.Sp, x.Line, nil, types.Unknown), Obj: b.expr(x.Obj), Name: x.Name}
+		return b.expr(x)
 	case *syntax.IndexEx:
 		return &Index{Node: b.node(x.Sp, x.Line, nil, types.Unknown), Obj: b.expr(x.Obj), Idx: b.expr(x.Idx)}
 	}

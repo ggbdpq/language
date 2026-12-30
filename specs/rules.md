@@ -49,6 +49,7 @@ check --json 获取它。**Rule ID 一经发布不可改义；废弃保留编号
 |---------|----|------|
 | LEX-001..008 | D | 记号/注释/标识符/关键字/字面量/续行（lexical-grammar.md） |
 | PARSE-001..006 | D | 程序结构/语句/优先级/match 语法/控制头禁裸 struct 字面量（grammar.md） |
+| PARSE-007..009 | D | 表达式函数体、首参数管道、条件表达式（grammar.md） |
 | NAME-SCOPE-001 / NAME-SHADOW-002 / NAME-MERGE-010 | D | 作用域、shadowing、合并命名空间（name-resolution.md） |
 | TYPE-KINDS-001 / TYPE-STRUCT-003 / TYPE-FN-004 / TYPE-CONV-005 | D | 类型类别、名义 struct/enum、函数结构兼容、显式转换（type-system.md） |
 | TYPE-ANY-002 | N+F | Any=动态边界 / Unknown=推断不出，二者不得互换或作逃生口（type-system.md） |

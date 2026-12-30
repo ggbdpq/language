@@ -1,6 +1,6 @@
-//! 全量 conformance 实测（第四波核心产出）：151 case × 4 路总账。
+//! 全量 conformance 实测（第四波核心产出）：152 case × 4 路总账。
 //!
-//! run 类（120）：四路（interp-ast/interp-ir/go/js）逐 case 比对，stdout 逐字节、
+//! run 类（121）：四路（interp-ast/interp-ir/go/js）逐 case 比对，stdout 逐字节、
 //! exitCode 与 stderr 全比（冻结的 `judge_run`）；go/js 路工具链缺失时整路
 //! Skipped 并显式点名，不计失败也不谎报通过。check 类（31）：`lang_semantic::
 //! analyze_stmts` 直接产诊断，`code|ruleId|severity|line` 多重集比对（冻结的
@@ -19,10 +19,10 @@ use lang_conformance::{
 };
 
 /// 套件规模（conformance/README 真值；扩容时同步）。
-const TOTAL_CASES: usize = 151;
+const TOTAL_CASES: usize = 152;
 
-/// run 类规模（151 - check 31）。
-const RUN_CASES: u32 = 120;
+/// run 类规模（152 - check 31）。
+const RUN_CASES: u32 = 121;
 
 /// 已登记阻塞台账：(category, case)。根因归属见 A6-verify.md「阻塞」区。
 ///
@@ -37,7 +37,7 @@ const RUN_CASES: u32 = 120;
 const REGISTERED_BLOCKERS: &[(&str, &str)] = &[];
 
 #[test]
-fn full_suite_151x4_matrix() {
+fn full_suite_152x4_matrix() {
     let report: ConformanceReport = run_suite(&default_suite_root())
         .unwrap_or_else(|f| panic!("套件扫描应零失败，实际 {} 条：{f:?}", f.len()));
 
@@ -53,7 +53,7 @@ fn full_suite_151x4_matrix() {
     assert_eq!(
         (ast.passed, ast.failed, ast.skipped),
         (RUN_CASES, 0, 0),
-        "AST 路由应为 120/120 全过（A4 已知基线）"
+        "AST 路由应为 121/121 全过（A4 已知基线）"
     );
     let chk = report.check_total();
     assert_eq!(
@@ -127,7 +127,7 @@ fn strict_all_routes_green() {
         let c = report.route_total(r);
         if c.failed > 0 || c.passed != RUN_CASES {
             red.push(format!(
-                "{r}: {}p/{}f/{}s（期望 120p/0f/0s）",
+                "{r}: {}p/{}f/{}s（期望 121p/0f/0s）",
                 c.passed, c.failed, c.skipped
             ));
         }
@@ -142,9 +142,9 @@ fn strict_all_routes_green() {
     assert!(red.is_empty(), "strict 门禁未过：{}", red.join("; "));
 }
 
-/// 打印 151×4 总账矩阵（每分类 × 每路由 通过/失败/skip + 逐格明细留档）。
+/// 打印 152×4 总账矩阵（每分类 × 每路由 通过/失败/skip + 逐格明细留档）。
 fn print_matrix(report: &ConformanceReport) {
-    println!("\n===== conformance 151×4 总账矩阵 =====");
+    println!("\n===== conformance 152×4 总账矩阵 =====");
     println!(
         "{:<14} {:>13} {:>13} {:>13} {:>13} {:>9} {:>9}",
         "category", "interp-ast", "interp-ir", "go", "js", "check", "run×check"

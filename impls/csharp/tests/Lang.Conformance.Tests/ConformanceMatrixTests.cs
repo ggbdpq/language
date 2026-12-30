@@ -5,15 +5,15 @@ using Xunit.Abstractions;
 namespace Lang.Conformance.Tests;
 
 /// <summary>
-/// 151×4 总账矩阵 + <c>strict_all_routes_green</c> 收官门禁（runner-contract.md run/check 动词；
+/// 152×4 总账矩阵 + <c>strict_all_routes_green</c> 收官门禁（runner-contract.md run/check 动词；
 /// 对齐 lang-rs 第四波 conformance_matrix.rs 的测试结构）。
 ///
-/// <para>主测试常跑：套件形状（120 run + 31 check = 151）、覆盖自检（防路由漏挂静默漏跑）、
-/// AST 参考路 120/120（参考路失败即实现坏，不在登记域）、check 31/31、「run 失败格 ⊆
+/// <para>主测试常跑：套件形状（121 run + 31 check = 152）、覆盖自检（防路由漏挂静默漏跑）、
+/// AST 参考路 121/121（参考路失败即实现坏，不在登记域）、check 31/31、「run 失败格 ⊆
 /// <see cref="RegisteredBlockers"/>」回归守卫 + 台账格数守卫（上游修复落地后守卫红，
 /// 提示收缩台账；全绿时台账为空集）。</para>
 ///
-/// <para><see cref="Strict_all_routes_green"/>：四路 120p/0f/0s + check 31p/0f 的 511 格
+/// <para><see cref="Strict_all_routes_green"/>：四路 121p/0f/0s + check 31p/0f 的 515 格
 /// 全绿判定——三格独立计数、Skipped ≠ 通过（工具缺失导致任何一格 Skipped 即红——L6 门禁
 /// 要求零 Skipped、零 Failed），是 conformance 收官判据。本次交付四路实测全绿，作为常跑
 /// 门禁注册；若未来出现新红格，按 lang-rs 同款纪律改挂 Skip 并登记阻塞台账。</para>
@@ -23,28 +23,28 @@ public class ConformanceMatrixTests(ITestOutputHelper output)
     /// <summary>
     /// 已登记阻塞台账（(category, name, route) 键集；格式 <c>category/name|route</c>）。
     /// 只收「根因在别的 crate、已定性登记 status 阻塞区」的失败格；A6 crate 自身缺陷修复后
-    /// 不得进台账。全绿时 = 空集（本次交付实测 511 格全绿，台账从空开始）。
+    /// 不得进台账。全绿时 = 空集（本次交付实测 515 格全绿，台账从空开始）。
     /// </summary>
     private static readonly IReadOnlySet<string> RegisteredBlockers = new HashSet<string>();
 
     private static ConformanceReport Report => MatrixSuite.Report;
 
     [Fact]
-    public void Suite_shape_is_120_run_plus_31_check_and_fully_covered()
+    public void Suite_shape_is_121_run_plus_31_check_and_fully_covered()
     {
         var report = Report;
-        Assert.Equal(151, report.Cases.Count);
-        Assert.Equal(120, report.RunCaseTotal());
+        Assert.Equal(152, report.Cases.Count);
+        Assert.Equal(121, report.RunCaseTotal());
         Assert.Equal(31, report.CheckCaseTotal());
         Assert.True(report.IsFullyCovered(), "覆盖自检失败：run case 的路由判定与 RunRoutes 不平行或 check 缺判定");
     }
 
-    /// <summary>AST 参考路 120/120（复现 A4 基线；参考路是差分的锚，红即实现坏，不设台账）。</summary>
+    /// <summary>AST 参考路 121/121（复现 A4 基线；参考路是差分的锚，红即实现坏，不设台账）。</summary>
     [Fact]
-    public void Ast_reference_route_is_120_green()
+    public void Ast_reference_route_is_121_green()
     {
         var ast = Report.RouteTotal(Routes.InterpAst);
-        Assert.Equal(120, ast.Passed);
+        Assert.Equal(121, ast.Passed);
         Assert.Equal(0, ast.Failed);
         Assert.Equal(0, ast.Skipped);
     }
@@ -66,6 +66,8 @@ public class ConformanceMatrixTests(ITestOutputHelper output)
         var report = Report;
         var failures = MatrixSuite.RunFailures(report);
         var skips = MatrixSuite.RunSkips(report);
+        output.WriteLine(MatrixSuite.Render(report));
+        output.WriteLine(MatrixSuite.RenderFailures(report));
         foreach (var (category, name, route) in failures)
         {
             Assert.True(RegisteredBlockers.Contains($"{category}/{name}|{route}"),
@@ -76,11 +78,9 @@ public class ConformanceMatrixTests(ITestOutputHelper output)
         // skip 门（extern FFI / 宿主 http.* / 静态诊断非空）与工具缺失在当前语料 + 本机
         // 均应为 0；出现即先定性再处置，不允许静默溜过
         Assert.Empty(skips);
-        output.WriteLine(MatrixSuite.Render(report));
-        output.WriteLine(MatrixSuite.RenderFailures(report));
     }
 
-    /// <summary>strict 收官门禁：四路 120p/0f/0s + check 31p/0f = 511 格全绿（三格独立、
+    /// <summary>strict 收官门禁：四路 121p/0f/0s + check 31p/0f = 515 格全绿（三格独立、
     /// Skipped ≠ 通过、覆盖自检防漏挂）。L6 验收判据。</summary>
     [Fact]
     public void Strict_all_routes_green()
@@ -91,8 +91,8 @@ public class ConformanceMatrixTests(ITestOutputHelper output)
         {
             var cell = report.RouteTotal(route);
             Assert.True(cell.Failed == 0 && cell.Skipped == 0,
-                $"{route}: {cell.Failed} failed / {cell.Skipped} skipped（门禁要求 120p/0f/0s）");
-            Assert.Equal(120, cell.Passed);
+                $"{route}: {cell.Failed} failed / {cell.Skipped} skipped（门禁要求 121p/0f/0s）");
+            Assert.Equal(121, cell.Passed);
         }
 
         var check = report.CheckTotal();
@@ -108,7 +108,7 @@ public class ConformanceMatrixTests(ITestOutputHelper output)
     }
 }
 
-/// <summary>矩阵运行共享夹具：全套件一次执行、多测试共享（480 路执行不重复付费）。
+/// <summary>矩阵运行共享夹具：全套件一次执行、多测试共享（484 路执行不重复付费）。
 /// Lazy 默认线程安全；xunit 同类内串行、跨类共享此单例。</summary>
 public static class MatrixSuite
 {

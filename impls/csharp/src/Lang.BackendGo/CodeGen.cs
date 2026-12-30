@@ -790,16 +790,10 @@ public static class CodeGen
                 case Inst.IterNext itn:
                     {
                         var v = Pop();
-                        var it = NewIterTmp();
-                        W($"{it} := {v}.(*langGoIter)");
-                        W($"if {it}.I >= int64(len({it}.Items)) {{");
-                        _indent++;
-                        W($"goto L{(int)itn.Done.Value}");
-                        _indent--;
-                        W("}");
+                        var ok = NewIterTmp();
                         var e = NewTmp();
-                        W($"{e} := {it}.Items[{it}.I]");
-                        W($"{it}.I++");
+                        W($"{e}, {ok} := {v}.(langGoIter)()");
+                        W($"if !{ok} {{ goto L{(int)itn.Done.Value} }}");
                         Push($"langGoCopy({e})");
                         break;
                     }

@@ -274,28 +274,14 @@ function langGoBytes(v) {
 }
 function langGoChar(v) { return String.fromCodePoint(Number(v)); }
 function langGoAddIndex(obj, idx, v, op) {
-  if (obj instanceof Map) {
-    const ks = langGoKeyString(idx);
-    const old = obj.get(ks);
-    let nv;
-    switch (op) {
-      case "+=": nv = langGoAdd(old, v); break;
-      default: throw new Error("映射仅支持 +=");
-    }
-    langGoMapSet(obj, idx, nv);
-    return;
+  const old = langGoIndex(obj, idx);
+  switch (op) {
+    case "+=": return langGoSetIndex(obj, idx, langGoAdd(old, v));
+    case "-=": return langGoSetIndex(obj, idx, langGoSub(old, v));
+    case "*=": return langGoSetIndex(obj, idx, langGoMul(old, v));
+    case "/=": return langGoSetIndex(obj, idx, langGoDiv(old, v));
+    default: throw new Error("非法复合赋值运算符 " + op);
   }
-  if (Array.isArray(obj)) {
-    const i = Number(idx);
-    switch (op) {
-      case "+=": obj[i] = langGoAdd(obj[i], v); break;
-      case "-=": obj[i] = langGoSub(obj[i], v); break;
-      case "*=": obj[i] = langGoMul(obj[i], v); break;
-      case "/=": obj[i] = langGoDiv(obj[i], v); break;
-    }
-    return;
-  }
-  throw new Error("该类型不可索引复合赋值");
 }
 function langGoAdd(a, b) {
   if (typeof a === 'bigint' && typeof b === 'bigint') return a + b;

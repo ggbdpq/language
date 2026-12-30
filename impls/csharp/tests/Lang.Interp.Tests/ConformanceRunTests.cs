@@ -1,7 +1,7 @@
 namespace Lang.Interp.Tests;
 
 /// <summary>
-/// conformance 实测（本波最大价值）：conformance/ 全部 run 类 case（120 个）——
+/// conformance 实测（本波最大价值）：conformance/ 全部 run 类 case（121 个）——
 /// 迷你装载器（目录合并/import 展开/菱形去重/环检测）→ Analyze → AST 参考解释器 →
 /// stdout 逐字节比对 case.yaml 的 expect.stdout（exitCode 0、stderr 空）。
 /// 每分类一个测试逐 case 断言失败明细；io 类（jsonParse/jsonStringify 宿主内建）在内。
@@ -50,7 +50,7 @@ public class ConformanceRunTests
     }
 
     [Fact]
-    public void RunCaseCountIs120()
+    public void RunCaseCountIs121()
     {
         var (_, run) = Setup();
         Assert.Equal(ConformanceHarness.ExpectedRunCaseCount, run.Count);

@@ -301,29 +301,23 @@ func Test等价JS_jsonStringify非字符串键报错(t *testing.T) {
 func TestTranspileJSPropagatesBlockError(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct{ name, source string }{
-		{name: "top_level", source: `fn main() { let p = println }`},
-		{name: "if_then", source: `fn main() { if true { let p = println } }`},
-		{name: "if_else", source: `fn main() { if false { println("ok") } else { let p = println } }`},
-		{name: "while_body", source: `fn main() { while false { let p = println } }`},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+	blocks := []string{"if true { ", "if false { println(0) } else { ", "while false { "}
+	for i := range blocks {
+		stmt := "let p = println"
+		for depth := range 7 {
+			src := "fn main() { " + stmt + " }"
 
-			prog, err := pipeline.Compile(tt.source)
+			prog, err := pipeline.Compile(src)
 			if err != nil {
 				t.Fatal(err)
 			}
 
 			out, err := TranspileJS(prog)
-			if err == nil || !strings.Contains(err.Error(), "内建 println 须直接调用") {
-				t.Fatalf("TranspileJS() error = %v, want 内建 println 须直接调用", err)
+			if err == nil || !strings.Contains(err.Error(), "内建 println 须直接调用") || out != "" {
+				t.Fatalf("%s: expected error and empty JS, got %v and %d bytes", src, err, len(out))
 			}
 
-			if out != "" {
-				t.Fatalf("failed transpilation returned partial output")
-			}
-		})
+			stmt = blocks[(i+depth)%len(blocks)] + stmt + " }"
+		}
 	}
 }

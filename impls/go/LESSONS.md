@@ -6,7 +6,17 @@
 
 ## 活跃教训
 
-- 规则：→Go 产物里凡是 lang-go 允许不使用的绑定（局部 `let`、`for-in` 循环变量），都要紧跟一行 `_ = name`。为什么：Go 把未使用的局部当编译错误，解释器两路照常运行，四路验收只在编译这一路失败。证据：`internal/conformance/runner_test.go:TestForInUnusedLoopVariable`；旧代码 go build 报 `declared and not used: y`、`c`、`k`（数组、字符串、映射三种迭代各一）。修复放在所有循环体共用的 `emitBlockTyped`，字符串分支自声明变量另补一行。Seen 1×（2026-10-10）。
+- 规则：→Go 产物里凡是 lang-go 允许不使用的绑定（局部 `let`、`for-in` 循环变量），都要紧跟一行 `_ = name`。为什么：Go 把未使用的局部当编译错误，解释器两路照常运行，四路验收只在编译这一路失败。证据：`internal/conformance/runner_test.go:TestForInUnusedLoopVariable`；旧代码 go build 报 `declared and not used: y`、`c`、`k`（数组、字符串、映射三种迭代各一）。在 `emitForIn` 的各迭代分支汇合后、生成循环体前，统一补一行 `_ = name`。Seen 1×（2026-10-10）。
+
+- 新增 Wasm 复合类型要同时验证函数签名和宿主调用。旧生成器在 `[Line]` 参数处直接失败。只检查生成成功又会漏掉错误地址与负数成功值混淆。见 `TestCompile/结构体切片与结果`、`benchmarks/cart/wasm/probe.mjs`。Seen 1×（2026-12-29）。
+
+- 数组元素的字段赋值要先保存容器、索引和元素副本，求右值后按原索引回写。旧 Go 产物重复调用索引函数，`items[i].qty += 1` 无法编译。右值追加元素或修改其他字段时，IR 和 JS 又会改变原副本。左右两侧都要保留字段类型，才能把 `None` 写入 `Option[int]`。见 `TestValueProperties`。Seen 1×（2026-12-29）。
+
+- 条件表达式作为管道输入时也要保留括号。`(if true { 3 } else { 5 }) |> println` 去掉括号后会被读成 if 语句，在 `|>` 处解析失败。见 `FuzzPipeline`。Wasm 仅在两臂为常量或局部变量时使用 `select`，避免提前计算未选择分支的除法。见 `TestCLIWebAssembly`。Seen 1×（2026-12-29）。
+
+- 管道的匿名函数输入必须保留括号。`(fn(x: int): int => x * 2) |> apply(9)` 去括号后会被解析成声明或把管道并入函数体。见 `FuzzPipeline` 的格式化往返检查。Seen 1×（2026-12-29）。
+- 区间端点在进入循环前各求值一次。旧版 `for i in mark(1)..mark(3)` 的两个转译后端都调用了三次 `mark(3)`，两个解释器只调用一次。证据见 `conformance/syntax/expression-pipeline`。迭代器按需递增，避免提前退出前分配整个区间。Seen 1×（2026-12-29）。
+- 数组和映射的索引复合赋值共用读写与算术路径。旧 JS 产物在 `m["k"] *= 2` 报“映射仅支持 +=”。证据见 `TestValueProperties`，覆盖 33 个正负整数和零。Seen 1×（2026-12-29）。
 
 - 规则：循环只消费本层 `break`，向外传播 `return`；IR 输出必须参与期望值比较。为什么：泄漏 `break` 会提前退出外层循环，吞掉 `return` 会继续执行函数；只运行 IR 或检查稳定性会漏掉稳定的错误结果。证据：仅用 Go overlay 将 `internal/irinterp/irinterp.go` 还原到修复前，运行 `go test ./internal/conformance -run 'TestConformanceSuite|TestWhileBreak' -count=1 -v`：`TestWhileBreakKeepsOuterLoopRunning` 期望 `1\n2\nafter\n`，实际 `after\n`；`generics/generic-option-chain` 期望 `Some(2)\nNone\n`，实际 `None\nNone\n`。Seen 1×（2026-10-10）。
 

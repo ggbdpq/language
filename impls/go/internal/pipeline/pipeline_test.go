@@ -4,36 +4,28 @@ import (
 	"fmt"
 	"io"
 	"lang-go/internal/pipeline"
+	"slices"
 	"testing"
 )
 
 func TestDiagnosticsPreservesWrappedErrors(t *testing.T) {
 	t.Parallel()
 
-	want := pipeline.ErrorList{{Code: "E1001", Msg: "invalid source", Line: 7}}
-
-	tests := []struct {
-		name      string
-		err       error
-		wantCount int
-	}{
-		{name: "direct", err: want, wantCount: 1},
-		{name: "wrapped", err: fmt.Errorf("compile source: %w", want), wantCount: 1},
-		{name: "unrelated", err: io.EOF},
-		{name: "nil"},
+	for _, err := range []error{nil, io.EOF} {
+		if got := pipeline.Diagnostics(err); len(got) != 0 {
+			t.Fatalf("unexpected diagnostics: %v", got)
+		}
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
 
-			got := pipeline.Diagnostics(tt.err)
-			if len(got) != tt.wantCount {
-				t.Fatalf("Diagnostics() count = %d, want %d", len(got), tt.wantCount)
+	want := pipeline.ErrorList{{Code: "E1001", Msg: "invalid source", Line: 7}, {Code: "E3001", Line: 8}}
+	for n := 1; n <= len(want); n++ {
+		var err error = want[:n]
+		for depth := range 16 {
+			if got := pipeline.Diagnostics(err); !slices.Equal(got, want[:n]) {
+				t.Fatalf("depth %d: got %v, want %v", depth, got, want[:n])
 			}
 
-			if len(got) > 0 && got[0] != want[0] {
-				t.Fatalf("Diagnostics() = %v, want %v", got, want)
-			}
-		})
+			err = fmt.Errorf("compile source: %w", err)
+		}
 	}
 }

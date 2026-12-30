@@ -69,6 +69,7 @@ pub enum TokenKind {
     Comma,
     Colon,
     FatArrow,
+    Pipe,
     LParen,
     RParen,
     LBrace,
@@ -139,6 +140,7 @@ pub fn kind_name(k: TokenKind) -> &'static str {
         TokenKind::Comma => ",",
         TokenKind::Colon => ":",
         TokenKind::FatArrow => "=>",
+        TokenKind::Pipe => "|>",
         TokenKind::LParen => "(",
         TokenKind::RParen => ")",
         TokenKind::LBrace => "{",
@@ -199,6 +201,7 @@ pub fn is_cont(k: TokenKind) -> bool {
             | TokenKind::Comma
             | TokenKind::Colon
             | TokenKind::FatArrow
+            | TokenKind::Pipe
             | TokenKind::Dot
             | TokenKind::DotDot
             | TokenKind::LParen

@@ -9,7 +9,7 @@
 import { RtError } from "../interp/errors.js";
 import { Interp } from "../interp/interp.js";
 import {
-  codePointCompare, copyValue, fmtVal, intV, mapSet, strV,
+  codePointCompare, copyValue, fmtVal, iterItems, intV, mapSet, strV,
   type EnumDef, type StructDef, type Val,
 } from "../interp/value.js";
 import type { IrExpr, IrFn, IrLocal, IrMatch, IrOp, IrPat, IrProg, IrStmt } from "../ir/model.js";
@@ -205,7 +205,8 @@ export class Machine {
           const c = this.eval(st.cond, f);
           if (!truthyRaw(c)) return NORMAL;
           const s = this.execStmts(st.body, new Frame(f));
-          if (s.flow === "break" || s.flow === "return") return s;
+          if (s.flow === "break") return NORMAL;
+          if (s.flow === "return") return s;
         }
       case "for_in":
         return this.execForIn(st, f);
@@ -234,29 +235,9 @@ export class Machine {
   }
 
   private execForIn(st: Extract<IrStmt, { kind: "for_in" }>, f: Frame): Step {
-    const it = this.eval(st.iter, f);
-    const items: Val[] = [];
-    switch (st.iterKind) {
-      case "slice":
-        items.push(...(it as Extract<Val, { k: "arr" }>).items);
-        break;
-      case "map":
-        items.push(...(it as Extract<Val, { k: "map" }>).ks);
-        break;
-      case "string":
-        for (const r of (it as Extract<Val, { k: "str" }>).v) items.push(strV(r));
-        break;
-      case "range": {
-        const rv = it as Extract<Val, { k: "range" }>;
-        for (let i = rv.lo; i < rv.hi; i++) items.push(intV(i));
-        break;
-      }
-      default:
-        throw new RtError("该类型不可迭代");
-    }
-    for (const item of items) {
+    for (const item of iterItems(this.eval(st.iter, f))) {
       const body = new Frame(f);
-      body.vars.set(st.variable, { val: item });
+      body.vars.set(st.variable, { val: copyValue(item) });
       const s = this.execStmts(st.body, body);
       if (s.flow === "break") break;
       if (s.flow === "return") return s;

@@ -443,8 +443,7 @@ impl<'a> GoGen<'a> {
         // 只给被跳转引用的块发 label（入口块与死块无 label；
         // Go 把「label defined and not used」当编译错误）
         let referenced = referenced_blocks(f);
-        for bi in 0..f.blocks.len() {
-            let block = &f.blocks[bi];
+        for (bi, block) in f.blocks.iter().enumerate() {
             if referenced.contains(&bi) {
                 self.w(&format!("L{bi}:"));
             }
@@ -717,16 +716,10 @@ impl<'a> GoGen<'a> {
             }
             Inst::IterNext { done } => {
                 let v = self.pop();
-                let it = self.new_iter_tmp();
-                self.w(&format!("{it} := {v}.(*langGoIter)"));
-                self.w(&format!("if {it}.I >= int64(len({it}.Items)) {{"));
-                self.indent += 1;
-                self.w(&format!("goto L{}", done.0));
-                self.indent -= 1;
-                self.w("}");
+                let ok = self.new_iter_tmp();
                 let e = self.new_tmp();
-                self.w(&format!("{e} := {it}.Items[{it}.I]"));
-                self.w(&format!("{it}.I++"));
+                self.w(&format!("{e}, {ok} := {v}.(langGoIter)()"));
+                self.w(&format!("if !{ok} {{ goto L{} }}", done.0));
                 self.push(format!("langGoCopy({e})"));
             }
 

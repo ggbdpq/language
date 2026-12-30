@@ -144,8 +144,8 @@ internal static class Commands
         return 0;
     }
 
-    /// <summary><c>build [go|js] [目录]</c>：检查 → IR 降形 → 代码生成 → 写
-    /// <c>{目录}/out/main.go|main.mjs</c>（Go runBuild 证据同文案提示）。</summary>
+    /// <summary><c>build [go|js|wasm] [目录]</c>：检查 → IR 降形 → 代码生成 → 写
+    /// <c>{目录}/out/main.go|main.mjs|main.wasm</c>。</summary>
     internal static int CmdBuild(IReadOnlyList<string> args)
     {
         var positionals = args.Where(a => !a.StartsWith('-')).ToList();
@@ -153,7 +153,7 @@ internal static class Commands
         string dir = ".";
         if (positionals.Count > 0)
         {
-            if (positionals[0] is "go" or "js")
+            if (positionals[0] is "go" or "js" or "wasm")
             {
                 target = positionals[0];
                 dir = positionals.Count > 1 ? positionals[1] : ".";
@@ -164,7 +164,7 @@ internal static class Commands
             }
             else
             {
-                Console.Error.WriteLine($"未知目标: {positionals[0]}（可选 go / js）");
+                Console.Error.WriteLine($"未知目标: {positionals[0]}（可选 go / js / wasm）");
                 return 2;
             }
         }
@@ -173,6 +173,29 @@ internal static class Commands
         if (module is null)
         {
             return 1;
+        }
+
+        if (target == "wasm")
+        {
+            var hir = Hir.HirBuild.BuildHir(module.Merged, module.Analysis);
+            if (!hir.IsOk)
+            {
+                Console.Error.WriteLine($"降形失败: {hir.Error}");
+                return 1;
+            }
+            try
+            {
+                byte[] bytes = new Wasm(hir.Value!, module.Analysis).Generate();
+                var output = Directory.CreateDirectory(Path.Combine(dir, "out"));
+                File.WriteAllBytes(Path.Combine(output.FullName, "main.wasm"), bytes);
+                Console.WriteLine("out/main.wasm");
+                return 0;
+            }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine("Wasm 编译失败: " + ex.Message);
+                return 1;
+            }
         }
 
         var compiled = Compiler.Compile(module.Merged, module.Analysis);

@@ -485,15 +485,15 @@ function langGoRecv(ch) {
   return langGoEnumVal("Result", "Ok", ch.items.shift());
 }
 function langGoIterNew(v) {
-  if (Array.isArray(v)) return { Items: v.slice(), I: 0 };
-  if (v instanceof Map) return { Items: langGoKeys(v), I: 0 };
-  if (typeof v === "string") return { Items: [...v], I: 0 };
-  if (v && v.__langGoRange !== undefined) {
-    const items = [];
-    for (let i = v.Lo; i < v.Hi; i++) items.push(i);
-    return { Items: items, I: 0 };
-  }
+  if (Array.isArray(v)) return v.slice().values();
+  if (v instanceof Map) return langGoKeys(v).values();
+  if (typeof v === "string") return v[Symbol.iterator]();
+  if (v && v.__langGoRange !== undefined) return langGoRangeItems(v);
   throw new Error(langGoTypeName(v) + " 不可迭代");
+}
+
+function* langGoRangeItems(v) {
+  for (let i = v.Lo; i < v.Hi; i++) yield i;
 }
 
 // ———— 标准库委托：json（RUNTIME-JSON-001/002 硬契约） ————

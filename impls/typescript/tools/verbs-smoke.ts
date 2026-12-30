@@ -128,7 +128,7 @@ r = run(["build"], dBuild);
 check("build go 写 out/main.go", r.code === 0 && existsSync(join(dBuild, "out", "main.go")));
 r = run(["build", "js"], dBuild);
 check("build js 写 out/main.mjs", r.code === 0 && existsSync(join(dBuild, "out", "main.mjs")));
-r = run(["build", "wasm"], dBuild);
+r = run(["build", "unknown"], dBuild);
 check("build 未知目标退出码 2", r.code === 2);
 
 console.log(`\n动词冒烟: ${failures === 0 ? "全部通过" : failures + " 失败"}`);

@@ -90,6 +90,7 @@ type RangeEx struct {
 }
 
 type CallEx struct {
+	Pipe   bool // 保留管道写法供 fmt 使用
 	Callee Expr
 	Args   []Expr
 	Line   int
@@ -163,10 +164,11 @@ type Arm struct {
 }
 
 type MatchEx struct {
-	Scrut Expr
-	Arms  []Arm
-	Line  int
-	Sp    Span
+	Conditional bool // if 表达式要求条件为 bool。
+	Scrut       Expr
+	Arms        []Arm
+	Line        int
+	Sp          Span
 }
 
 // FnLit 匿名函数表达式.
@@ -238,9 +240,10 @@ type ExprStmt struct {
 }
 
 type ReturnStmt struct {
-	Val  Expr // 可空：bare return
-	Line int
-	Sp   Span
+	Arrow bool // 保留表达式函数体写法供 fmt 使用
+	Val   Expr // 可空：bare return
+	Line  int
+	Sp    Span
 }
 
 type IfStmt struct {

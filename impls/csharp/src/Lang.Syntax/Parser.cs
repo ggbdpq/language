@@ -428,6 +428,13 @@ public static class Parser
                 ret = ParseType();
                 if (Failed) return null;
             }
+            var arrow = Cur;
+            if (ret is not null && Accept(TokenKind.FatArrow))
+            {
+                var value = ParseExpr(0);
+                if (Failed) return null;
+                return (tps!, ps!, ret, [new Stmt.Return(SpanOf(arrow), value)]);
+            }
             var body = ParseBlock();
             if (Failed) return null;
             return (tps!, ps!, ret, body!);
@@ -671,11 +678,30 @@ public static class Parser
 
         private Expr? ParseExpr(byte minPrec)
         {
+            var start = Cur;
             var left = ParseUnary();
             if (Failed) return null;
             while (true)
             {
                 var t = Cur;
+                if (minPrec == 0 && Accept(TokenKind.Pipe))
+                {
+                    if (!At(TokenKind.Ident))
+                    {
+                        Fail(Cur, "|> 后须为函数名");
+                        return null;
+                    }
+                    var stage = ParseExpr(1);
+                    if (Failed) return null;
+                    var call = stage as Expr.Call;
+                    if ((call?.Callee ?? stage) is not Expr.Ident callee)
+                    {
+                        Fail(t, "|> 右侧须为函数名或具名调用");
+                        return null;
+                    }
+                    left = new Expr.Call(SpanOf(start), callee, [left!, .. call?.Args ?? []]);
+                    continue;
+                }
                 byte prec = PrecOf(t.Kind);
                 if (prec == 0 || prec < minPrec) return left;
                 Next();
@@ -897,8 +923,8 @@ public static class Parser
                         var (tps, ps, ret, body) = parts!.Value;
                         return new Expr.FnLit(SpanOf(t), tps, ps, ret, body);
                     }
-                case TokenKind.Match:
-                    return ParseMatch();
+                case TokenKind.Match or TokenKind.If:
+                    return ParseChoice();
                 case TokenKind.Eof:
                     Fail(t, "表达式意外结束");
                     return null;
@@ -935,14 +961,37 @@ public static class Parser
             return new Expr.StructLit(SpanOf(startTok), name, fields);
         }
 
-        private Expr? ParseMatch()
+        private Arm? ParseValueArm(Pat pat)
         {
-            var t = Next(); // match
+            SkipNl();
+            var start = Cur.Span;
+            var body = ParseExpr(0);
+            if (Failed) return null;
+            var span = SpanFrom(start);
+            SkipNl();
+            if (Expect(TokenKind.RBrace) is null) return null;
+            return new Arm(span, pat, body!);
+        }
+
+        private Expr? ParseChoice()
+        {
+            var t = Next();
             _noStruct++;
             var scrut = ParseExpr(0);
             _noStruct--;
             if (Failed) return null;
             if (Expect(TokenKind.LBrace) is null) return null;
+            if (t.Kind == TokenKind.If)
+            {
+                var yes = ParseValueArm(new Pat.Lit(t.Span, new Expr.BoolLit(t.Span, true)));
+                if (yes is null) return null;
+                SkipNl();
+                var other = Cur.Span;
+                if (Expect(TokenKind.Else) is null || Expect(TokenKind.LBrace) is null) return null;
+                var no = ParseValueArm(new Pat.Wild(other));
+                if (no is null) return null;
+                return new Expr.Match(SpanOf(t), scrut!, [yes, no]) { Conditional = true };
+            }
             var arms = new List<Arm>();
             while (true)
             {

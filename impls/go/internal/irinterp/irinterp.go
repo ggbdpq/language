@@ -20,7 +20,6 @@ import (
 	"lang-go/internal/ir"
 	"lang-go/internal/prelude"
 	"lang-go/internal/semantic"
-	"strings"
 )
 
 // Machine IR 解释器.
@@ -135,7 +134,7 @@ func (m *Machine) Run(p *ir.Prog) error {
 			return err
 		}
 
-		m.globals.vars[g.Local] = valPtr(copyVal(v))
+		m.globals.vars[g.Local] = new(interp.CopyValue(v))
 		m.indexGlobal(g.Local)
 	}
 
@@ -202,7 +201,7 @@ func (m *Machine) exec(st ir.Stmt, f *frame) (step, error) {
 			return step{}, err
 		}
 
-		f.vars[x.Local] = valPtr(copyVal(v))
+		f.vars[x.Local] = new(interp.CopyValue(v))
 
 		return step{}, nil
 	case *ir.Assign:
@@ -222,7 +221,7 @@ func (m *Machine) exec(st ir.Stmt, f *frame) (step, error) {
 				return step{}, err
 			}
 
-			v = copyVal(rv)
+			v = interp.CopyValue(rv)
 		}
 
 		return step{flow: flowReturn, val: v}, nil
@@ -294,29 +293,14 @@ func (m *Machine) execForIn(x *ir.ForIn, f *frame) (step, error) {
 		return step{}, err
 	}
 
-	var items []interp.Value
-
-	switch x.Kind {
-	case ir.IterSlice:
-		items = append(items, it.(*interp.ArrVal).Items...)
-	case ir.IterMap:
-		items = append(items, it.(*interp.MapVal).Keys()...)
-	case ir.IterString:
-		for _, r := range string(it.(interp.StrVal)) {
-			items = append(items, interp.StrVal(string(r)))
-		}
-	case ir.IterRange:
-		rv := *it.(*interp.RangeVal)
-		for i := rv.Lo; i < rv.Hi; i++ {
-			items = append(items, interp.IntVal(i))
-		}
-	default:
+	items := interp.Items(it)
+	if items == nil {
 		return step{}, errors.New("该类型不可迭代")
 	}
 
-	for _, item := range items {
+	for item := range items {
 		body := newFrame(f)
-		body.vars[x.Var] = valPtr(item)
+		body.vars[x.Var] = new(interp.CopyValue(item))
 
 		s, err := m.execStmts(x.Body, body)
 		if err != nil || s.flow == flowReturn {
@@ -344,12 +328,18 @@ func (s localSlot) read() interp.Value   { return *s.p }
 func (s localSlot) write(v interp.Value) { *s.p = v }
 
 type fieldSlot struct {
-	sv  *interp.StructVal
-	idx int
+	sv     *interp.StructVal
+	idx    int
+	parent assignSlot
 }
 
-func (s fieldSlot) read() interp.Value   { return s.sv.Fields[s.idx] }
-func (s fieldSlot) write(v interp.Value) { s.sv.Fields[s.idx] = v }
+func (s fieldSlot) read() interp.Value { return s.sv.Fields[s.idx] }
+func (s fieldSlot) write(v interp.Value) {
+	s.sv.Fields[s.idx] = v
+	if s.parent != nil {
+		s.parent.write(s.sv)
+	}
+}
 
 type arrSlot struct {
 	arr *interp.ArrVal
@@ -388,9 +378,24 @@ func (m *Machine) evalSlot(tgt ir.Expr, f *frame) (assignSlot, error) {
 
 		return localSlot{p: *p}, nil
 	case *ir.Field:
-		ov, err := m.eval(t.Obj, f)
-		if err != nil {
-			return nil, err
+		var (
+			parent assignSlot
+			ov     interp.Value
+			err    error
+		)
+
+		if idx, ok := t.Obj.(*ir.Index); ok {
+			parent, err = m.evalSlot(idx, f)
+			if err != nil {
+				return nil, err
+			}
+
+			ov = interp.CopyValue(parent.read())
+		} else {
+			ov, err = m.eval(t.Obj, f)
+			if err != nil {
+				return nil, err
+			}
 		}
 
 		sv, err := asStruct(derefVal(ov))
@@ -400,7 +405,7 @@ func (m *Machine) evalSlot(tgt ir.Expr, f *frame) (assignSlot, error) {
 
 		for i, fname := range sv.Def.Fields {
 			if fname == t.Name {
-				return fieldSlot{sv: sv, idx: i}, nil
+				return fieldSlot{sv: sv, idx: i, parent: parent}, nil
 			}
 		}
 
@@ -450,7 +455,7 @@ func (m *Machine) execAssign(x *ir.Assign, f *frame) (step, error) {
 	}
 
 	if x.Op == ir.OpAssign {
-		slot.write(copyVal(v))
+		slot.write(interp.CopyValue(v))
 		return step{}, nil
 	}
 	// 复合赋值：读旧值 → 运算 → 写回。目标读出数组本身且为 += 时是原位拼接
@@ -758,7 +763,7 @@ func (m *Machine) eval(e ir.Expr, f *frame) (interp.Value, error) {
 				return nil, err
 			}
 
-			items[i] = v
+			items[i] = interp.CopyValue(v)
 		}
 
 		return &interp.ArrVal{Items: items}, nil
@@ -876,15 +881,7 @@ func (m *Machine) evalArgs(args []ir.Expr, f *frame) ([]interp.Value, error) {
 }
 
 func (m *Machine) callBuiltin(name string, args []interp.Value) (interp.Value, error) {
-	switch name {
-	case "println":
-		_, err := fmt.Fprintln(m.Out, m.fmtArgs(args))
-		return interp.UnitVal{}, err
-	case "print":
-		_, err := fmt.Fprint(m.Out, m.fmtArgs(args))
-		return interp.UnitVal{}, err
-	}
-
+	m.host.Out = m.Out
 	v, found, err := m.host.CallBuiltin(name, args)
 	if err != nil {
 		return nil, err
@@ -904,16 +901,16 @@ func (m *Machine) callFn(fn *ir.Fn, recv interp.Value, args []interp.Value) (int
 
 	f := newFrame(m.globals)
 	if fn.Recv != nil {
-		f.vars[fn.Recv] = valPtr(copyVal(recv))
+		f.vars[fn.Recv] = new(interp.CopyValue(recv))
 	}
 
 	for i, p := range fn.Params {
 		var v interp.Value = interp.UnitVal{}
 		if i < len(args) {
-			v = copyVal(args[i])
+			v = interp.CopyValue(args[i])
 		}
 
-		f.vars[p] = valPtr(v)
+		f.vars[p] = new(v)
 	}
 
 	return m.execBody(fn.Body, f)
@@ -935,10 +932,10 @@ func (m *Machine) callFnVal(fv *irFnVal, args []interp.Value) (interp.Value, err
 		for i, p := range fv.lit.Params {
 			var v interp.Value = interp.UnitVal{}
 			if i < len(args) {
-				v = copyVal(args[i])
+				v = interp.CopyValue(args[i])
 			}
 
-			f.vars[p] = valPtr(v)
+			f.vars[p] = new(v)
 		}
 
 		return m.execBody(fv.lit.Body, f)
@@ -991,7 +988,7 @@ func (m *Machine) matchPat(p ir.Pat, v interp.Value, bind *frame) bool {
 		return true
 	case *ir.BindPat:
 		if pat.Local != nil {
-			bind.vars[pat.Local] = valPtr(v)
+			bind.vars[pat.Local] = new(v)
 		}
 
 		return true
@@ -1157,15 +1154,6 @@ func (m *Machine) compare(op ir.Op, lv, rv interp.Value) (interp.Value, error) {
 
 // —— 辅助 ——
 
-func (m *Machine) fmtArgs(args []interp.Value) string {
-	parts := make([]string, len(args))
-	for i, a := range args {
-		parts[i] = interp.Fmt(a)
-	}
-
-	return strings.Join(parts, " ")
-}
-
 func truthy(v interp.Value) bool {
 	b, ok := v.(interp.BoolVal)
 	return ok && bool(b)
@@ -1247,28 +1235,6 @@ func eqValues(a, b interp.Value) bool {
 	return false
 }
 
-// copyVal 值语义（VALUE-COPY-001）：struct/enum 递归拷贝，容器共享.
-func copyVal(v interp.Value) interp.Value {
-	switch x := v.(type) {
-	case *interp.StructVal:
-		fs := make([]interp.Value, len(x.Fields))
-		for i, fv := range x.Fields {
-			fs[i] = copyVal(fv)
-		}
-
-		return &interp.StructVal{Def: x.Def, Fields: fs}
-	case *interp.EnumVal:
-		ps := make([]interp.Value, len(x.Payloads))
-		for i, p := range x.Payloads {
-			ps[i] = copyVal(p)
-		}
-
-		return &interp.EnumVal{Def: x.Def, Case: x.Case, Payloads: ps}
-	}
-
-	return v
-}
-
 func typeName(v interp.Value) string {
 	switch v.(type) {
 	case interp.IntVal:
@@ -1318,5 +1284,3 @@ func binOpOf(op ir.Op) ir.Op {
 
 	return op
 }
-
-func valPtr(v interp.Value) *interp.Value { return &v }

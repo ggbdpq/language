@@ -1,0 +1,22 @@
+fn mark(x: int): int {
+    println(x)
+    return x
+}
+fn sub(x: int, y: int): int => x - y
+fn main() {
+    let twice = fn(x: int): int => x * 2
+    let fee = if mark(99) >= 99 { mark(0) } else { mark(6) }
+    let units = if fee != 0 { 12 / fee } else { 3 }
+    units |> twice |> println
+    1 + mark(9) |> sub(mark(3)) |>
+        twice |> println
+    for i in mark(1)..mark(4) {
+        var n = 0
+        while n < 2 {
+            n += 1
+            break
+        }
+        if i > n + 1 { break }
+        println(i)
+    }
+}

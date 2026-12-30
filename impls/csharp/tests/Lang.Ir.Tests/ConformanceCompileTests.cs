@@ -223,12 +223,12 @@ public class ConformanceCompileTests
         CheckCategory(root, cat);
     }
 
-    /// <summary>13 分类 run case 总量锁定 = 100（漏扫/静默跳过在此先红）。</summary>
+    /// <summary>13 分类 run case 总量锁定 = 101（漏扫/静默跳过在此先红）。</summary>
     [Fact]
-    public void RunCaseCountIsHundred()
+    public void RunCaseCountIs101()
     {
         var (root, counts) = RunAll();
         Assert.NotNull(root);
-        Assert.Equal(100, counts.Values.Sum());
+        Assert.Equal(101, counts.Values.Sum());
     }
 }

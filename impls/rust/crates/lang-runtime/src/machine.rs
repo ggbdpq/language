@@ -174,6 +174,23 @@ impl Machine {
         Value::Ref(Place::Var { env, slot })
     }
 
+    /// 容器保留进入循环时的快照，半开区间逐项生成，不计算可能溢出的长度。
+    pub fn iter_items(&self, v: &Value) -> RtResult<Box<dyn Iterator<Item = Value>>> {
+        let items = match self.deref_value(v)? {
+            Value::Slice(id) => self.heap.slice(id)?.clone(),
+            Value::Map(id) => self.heap.map_keys(id)?,
+            Value::Str(s) => s.chars().map(|c| Value::str(c.to_string())).collect(),
+            Value::Range { lo, hi } => return Ok(Box::new((lo..hi).map(Value::Int))),
+            other => {
+                return Err(RtError::new(
+                    RtErrorKind::NotIterable,
+                    format!("{} 不可迭代", other.type_hint()),
+                ));
+            }
+        };
+        Ok(Box::new(items.into_iter()))
+    }
+
     /// 穿透引用链，返回最终使用值（操作数/条件/实参使用值时的自动解引用面）。
     pub fn deref_value(&self, v: &Value) -> RtResult<Value> {
         self.deref_inner(v.clone(), 0)

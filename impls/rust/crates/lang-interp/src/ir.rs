@@ -35,12 +35,6 @@ struct StackVal {
     place: Option<Place>,
 }
 
-/// for-in 迭代器状态（`IterNew` 快照；box 槽引用为键）。
-struct IterState {
-    items: Vec<Value>,
-    pos: usize,
-}
-
 /// IR 解释器：持有运行时状态机 + 程序引用 + IR 身份到运行时 def 的映射。
 pub struct IrMachine<'p> {
     /// 运行时状态（堆/环境/channel/调度/定义表/内建表）。
@@ -51,7 +45,7 @@ pub struct IrMachine<'p> {
     /// EnumId → 运行时 EnumDefId。
     enum_ids: Vec<lang_runtime::EnumDefId>,
     /// 活跃迭代器（box 槽环境 id → 状态）。
-    iters: HashMap<EnvId, IterState>,
+    iters: HashMap<EnvId, Box<dyn Iterator<Item = Value>>>,
 }
 
 impl<'p> IrMachine<'p> {
@@ -741,31 +735,13 @@ impl<'p> IrMachine<'p> {
 
             Inst::IterNew => {
                 let e = self.pop(stack)?;
-                let v = self.machine.deref_value(&e.v)?;
-                let items = match v {
-                    Value::Slice(id) => self.machine.heap.slice(id)?.clone(),
-                    Value::Map(id) => self.machine.heap.map_keys(id)?,
-                    Value::Str(s) => s.chars().map(|c| Value::str(c.to_string())).collect(),
-                    Value::Range { lo, hi } => {
-                        if hi > lo {
-                            (lo..hi).map(Value::Int).collect()
-                        } else {
-                            Vec::new()
-                        }
-                    }
-                    other => {
-                        return Err(RtError::new(
-                            RtErrorKind::NotIterable,
-                            format!("{} 不可迭代", other.type_hint()),
-                        ));
-                    }
-                };
+                let items = self.machine.iter_items(&e.v)?;
                 // 迭代器本体驻留局部槽：以 box 槽引用为句柄（Value 形态内表达）
                 let box_env = self.machine.envs.child(self.machine.root);
                 self.machine
                     .envs
                     .define(box_env, "%iter", Value::Unit, true)?;
-                self.iters.insert(box_env, IterState { items, pos: 0 });
+                self.iters.insert(box_env, items);
                 stack.push(StackVal {
                     v: Value::Ref(Place::Var {
                         env: box_env,
@@ -783,11 +759,10 @@ impl<'p> IrMachine<'p> {
                     .iters
                     .get_mut(handle)
                     .ok_or_else(|| RtError::internal("迭代器状态丢失"))?;
-                if state.pos < state.items.len() {
-                    let v = state.items[state.pos].clone();
-                    state.pos += 1;
+                if let Some(v) = state.next() {
                     stack.push(StackVal { v, place: None });
                 } else {
+                    self.iters.remove(handle);
                     return Ok(Some(*done));
                 }
             }

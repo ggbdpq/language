@@ -1,0 +1,46 @@
+struct Item {
+    price: int
+    qty: int
+    stock: int
+}
+
+struct Coupon {
+    kind: int
+    minimum: int
+    value: int
+}
+
+fn subtotal(items: [Item]): Result[int, error] {
+    if len(items) == 0 || len(items) > 1000 { return Err(err("CART_SIZE")) }
+    var sum = 0
+    for item in items {
+        if item.price < 1 || item.price > 1000000 || item.qty < 1 || item.qty > 999 {
+            return Err(err("BAD_ITEM"))
+        }
+        if item.qty > item.stock { return Err(err("NO_STOCK")) }
+        sum += item.price * item.qty
+    }
+    return Ok(sum)
+}
+
+fn checkout(items: [Item], coupons: [Coupon]): Result[int, error] {
+    var net = subtotal(items)?
+    var seen = 0
+    for c in coupons {
+        let rate = c.kind == 1
+        if (!rate && c.kind != 2) || c.minimum < 0 || c.value < 1 || (rate && c.value > 10000) {
+            return Err(err("BAD_COUPON"))
+        }
+        if (seen & c.kind) != 0 { return Err(err("DUPLICATE")) }
+        seen = seen | c.kind
+        if net < c.minimum { continue }
+        if rate {
+            let cut = net * c.value / 10000
+            net -= if cut > 3000 { 3000 } else { cut }
+        } else {
+            net -= if c.value > net { net } else { c.value }
+        }
+    }
+    let shipping = if net >= 9900 { 0 } else { 600 }
+    return Ok(net + shipping)
+}

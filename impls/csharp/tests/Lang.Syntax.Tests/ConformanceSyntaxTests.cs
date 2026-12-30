@@ -2,7 +2,7 @@ using Lang.Core;
 using Lang.Syntax;
 
 /// <summary>
-/// conformance/syntax/ 13 个夹具的语法面测试：逐 case 解析必须零错误（真值来自 case.yaml
+/// conformance/syntax/ 14 个夹具的语法面测试：逐 case 解析必须零错误（真值来自 case.yaml
 /// 的执行期望属解释器域，这里锁定语法结构）。夹具文件只读。
 /// </summary>
 public class ConformanceSyntaxTests
@@ -49,9 +49,9 @@ public class ConformanceSyntaxTests
     }
 
     [Fact]
-    public void CaseCountIsThirteen()
+    public void CaseCountIsFourteen()
     {
-        Assert.Equal(13, CaseNames().Count());
+        Assert.Equal(14, CaseNames().Count());
     }
 
     [Fact]

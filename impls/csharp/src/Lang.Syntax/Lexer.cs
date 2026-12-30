@@ -199,7 +199,7 @@ public static class Lexer
                     Emit(TokenKind.And, start);
                     return;
                 case '|':
-                    if (Two('|', TokenKind.OrOr, "||", start)) return;
+                    if (Two('|', TokenKind.OrOr, "||", start) || Two('>', TokenKind.Pipe, "|>", start)) return;
                     _i++;
                     Emit(TokenKind.Or, start);
                     return;

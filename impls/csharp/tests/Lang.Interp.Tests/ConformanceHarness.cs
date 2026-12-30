@@ -5,14 +5,8 @@ using Lang.Syntax;
 namespace Lang.Interp.Tests;
 
 /// <summary>conformance run case 的 manifest（YAML 受限子集，conformance/README.md 形态）。</summary>
-public sealed record CaseManifest(
-    string Name,
-    string Category,
-    /// <summary>run | check（缺省 = run：151 个 case 仅 31 个显式 check）。</summary>
-    string Mode,
-    int ExitCode,
-    /// <summary>块标量原文（含末尾恰一个换行）。</summary>
-    string Stdout)
+/// <remarks>Mode 缺省为 run。Stdout 保留块标量末尾的一个换行。</remarks>
+public sealed record CaseManifest(string Name, string Category, string Mode, int ExitCode, string Stdout)
 {
     public bool IsRun => Mode != "check";
 }
@@ -36,7 +30,7 @@ public sealed record ConformanceCase(string Dir, CaseManifest Manifest)
 public static class ConformanceHarness
 {
     /// <summary>run case 总量（漏扫/静默跳过先红）。</summary>
-    public const int ExpectedRunCaseCount = 120;
+    public const int ExpectedRunCaseCount = 121;
 
     // ———— 目录定位 ————
 

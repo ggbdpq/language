@@ -70,6 +70,40 @@ func benchCorpus(work int) string {
 
 func benchSrc() string { return benchCorpus(20) }
 
+func BenchmarkRange(b *testing.B) {
+	for _, tc := range []struct {
+		name, body string
+	}{
+		{"early", "for i in 0..1000000 { if i == 7 { break } }"},
+		{"full", "for i in 0..1000 { if i == 1000 { break } }"},
+	} {
+		prog, err := syntax.Parse("fn main() { " + tc.body + " }")
+		if err != nil {
+			b.Fatal(err)
+		}
+
+		a, err := AnalyzeStmts(prog)
+		if err != nil {
+			b.Fatal(err)
+		}
+
+		b.Run(tc.name+"/AST", func(b *testing.B) {
+			for b.Loop() {
+				if err := interp.New(nil).Run(prog); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+		b.Run(tc.name+"/IR", func(b *testing.B) {
+			for b.Loop() {
+				if err := irinterp.New(nil).Run(a.Prog); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func benchProg(b *testing.B) []syntax.Stmt {
 	b.Helper()
 

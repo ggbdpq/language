@@ -3,6 +3,7 @@
 // 命名与 go/ 的 lang-go 同构：目录叫 typescript，工具自称 lang-ts；
 // runner contract 的可执行名 lang-go-ts 由 package.json bin 提供。
 
+import { compileWasm } from "../backends/wasm.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as readline from "node:readline";
@@ -53,7 +54,7 @@ function usage(): void {
   lang-go-ts verify [--json]
                         全管线验证（parse→…→四路差分一致）
   lang-go-ts fmt        就地格式化当前目录 .lang-go
-  lang-go-ts build      语义检查后写 out/main.go（build js 写 out/main.mjs）
+  lang-go-ts build [go|js|wasm]   写入 out/main.go、out/main.mjs 或 out/main.wasm
   lang-go-ts bind       生成 extern "go" 声明草案（bind.d/）
   lang-go-ts conformance [dir]
                         跑跨实现一致性套件（默认 ../../conformance，相对实现目录）
@@ -761,6 +762,17 @@ function runBuild(target: string): number {
     process.stderr.write((e instanceof DiagList ? formatDiags(e.diags) : String(e)) + "\n");
     return 1;
   }
+  if (target === "wasm") {
+    try {
+      const bytes = compileWasm(p);
+      fs.writeFileSync(path.join("out", "main.wasm"), bytes);
+      process.stdout.write("out/main.wasm\n");
+      return 0;
+    } catch (e) {
+      process.stderr.write("Wasm 编译失败: " + String(e) + "\n");
+      return 1;
+    }
+  }
   if (target === "go") {
     let src: string;
     try {
@@ -785,7 +797,7 @@ function runBuild(target: string): number {
     process.stdout.write("out/main.mjs（node out/main.mjs 执行）\n");
     return 0;
   }
-  process.stderr.write("未知目标: " + target + "（可选 go / js）\n");
+  process.stderr.write("未知目标: " + target + "（可选 go / js / wasm）\n");
   return 2;
 }
 

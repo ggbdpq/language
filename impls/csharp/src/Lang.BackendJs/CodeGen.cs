@@ -719,12 +719,9 @@ public static class CodeGen
                     {
                         var v = Pop();
                         var it = NewTmp();
-                        W($"const {it} = {v};");
-                        W($"if ({it}.I >= {it}.Items.length) {{ __pc = {(int)itn.Done.Value}; break; }}");
-                        var e = NewTmp();
-                        W($"const {e} = langGoCopy({it}.Items[{it}.I]);");
-                        W($"{it}.I++;");
-                        Push(e);
+                        W($"const {it} = {v}.next();");
+                        W($"if ({it}.done) {{ __pc = {(int)itn.Done.Value}; break; }}");
+                        Push($"langGoCopy({it}.value)");
                         break;
                     }
 

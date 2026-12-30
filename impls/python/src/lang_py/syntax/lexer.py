@@ -159,7 +159,7 @@ class _Lexer:
                 self.i += 1
                 self.emit(K.AMP, "&", start)
         elif r == "|":
-            if not two(K.OR, "||"):
+            if not two(K.OR, "||") and not two(K.PIPE, "|>"):
                 self.i += 1
                 self.emit(K.BIT_OR, "|", start)
         elif r == "^":

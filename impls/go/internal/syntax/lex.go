@@ -79,6 +79,7 @@ const (
 	RBrace
 	LBracket
 	RBracket
+	Pipe // |>
 )
 
 var kindName = map[Kind]string{
@@ -95,7 +96,7 @@ var kindName = map[Kind]string{
 	BitOr: "|", Xor: "^", Shl: "<<", Shr: ">>",
 	PlusAssign: "+=", MinusAssign: "-=", StarAssign: "*=", SlashAssign: "/=",
 	Question: "?",
-	Dot:      ".", Dot2: "..", Comma: ",", Colon: ":", Arrow: "=>",
+	Dot:      ".", Dot2: "..", Comma: ",", Colon: ":", Arrow: "=>", Pipe: "|>",
 	LParen: "(", RParen: ")", LBrace: "{", RBrace: "}", LBracket: "[", RBracket: "]",
 }
 
@@ -129,7 +130,7 @@ func isCont(k Kind) bool {
 	switch k {
 	case Plus, Minus, Star, Slash, Percent,
 		Assign, Eq, Neq, Lt, Le, Gt, Ge,
-		And, Or, Comma, Colon, Arrow, Dot, Dot2,
+		And, Or, Comma, Colon, Arrow, Pipe, Dot, Dot2,
 		LParen, LBracket, LBrace:
 		return true
 	}
@@ -412,7 +413,7 @@ func (l *Lexer) op(start int) error {
 		l.i++
 		l.emitAt(Amp, "&", start)
 	case '|':
-		if two('|', Or, "||") {
+		if two('|', Or, "||") || two('>', Pipe, "|>") {
 			return nil
 		}
 

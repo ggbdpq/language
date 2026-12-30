@@ -289,49 +289,39 @@ func genericParams(tps []string) string {
 }
 
 func fnSig(d *syntax.FnDecl) string {
-	var ps []string
+	name := d.Name
+	if d.Recv != nil {
+		name = "(" + d.Recv.Name + " " + typ(d.Recv.Typ) + ")." + name
+	}
 
-	for _, p := range d.Params {
-		if p.Typ == nil {
-			ps = append(ps, p.Name)
-		} else {
-			ps = append(ps, p.Name+": "+typ(p.Typ))
+	return "fn " + name + signature(d.TypeParams, d.Params, d.Ret)
+}
+
+func signature(tps []string, params []syntax.Param, ret syntax.TypeEx) string {
+	ps := make([]string, len(params))
+	for i, p := range params {
+		ps[i] = p.Name
+		if p.Typ != nil {
+			ps[i] += ": " + typ(p.Typ)
 		}
 	}
 
-	sig := "fn " + d.Name + genericParams(d.TypeParams) + "(" + strings.Join(ps, ", ") + ")"
-	if d.Ret != nil {
-		sig += ": " + typ(d.Ret)
+	sig := genericParams(tps) + "(" + strings.Join(ps, ", ") + ")"
+	if ret != nil {
+		sig += ": " + typ(ret)
 	}
 
 	return sig
 }
 
 func (f *fmtter) fnDecl(st *syntax.FnDecl, indent int) {
-	if st.Recv != nil {
-		// 接收者无冒号（Go 风格，spec §3.1）
-		recv := "(" + st.Recv.Name + " " + typ(st.Recv.Typ) + ")"
-
-		var ps []string
-
-		for _, p := range st.Params {
-			if p.Typ == nil {
-				ps = append(ps, p.Name)
-			} else {
-				ps = append(ps, p.Name+": "+typ(p.Typ))
-			}
-		}
-
-		sig := "fn " + recv + "." + st.Name + "(" + strings.Join(ps, ", ") + ")"
-		if st.Ret != nil {
-			sig += ": " + typ(st.Ret)
-		}
-
-		f.w(indent, sig+" {")
-	} else {
-		f.w(indent, fnSig(st)+" {")
+	sig := fnSig(st)
+	if e := arrowExpr(st.Body); e != nil {
+		f.w(indent, sig+" => "+f.expr(e, 0, indent))
+		return
 	}
 
+	f.w(indent, sig+" {")
 	f.stmts(st.Body, indent+1)
 	f.w(indent, "}")
 }
@@ -376,31 +366,34 @@ func typ(t syntax.TypeEx) string {
 
 // —— 表达式（优先级感知加括号） ——
 
-func precOf(k syntax.Kind) int {
-	switch k {
-	case syntax.Or:
-		return 1
-	case syntax.And:
-		return 2
-	case syntax.Eq, syntax.Neq:
-		return 3
-	case syntax.Lt, syntax.Le, syntax.Gt, syntax.Ge:
-		return 4
-	case syntax.Dot2:
-		return 5
-	case syntax.Plus, syntax.Minus, syntax.BitOr, syntax.Xor:
-		return 6
-	case syntax.Star, syntax.Slash, syntax.Percent, syntax.Amp, syntax.Shl, syntax.Shr:
-		return 7
+func arrowExpr(body []syntax.Stmt) syntax.Expr {
+	if len(body) == 1 {
+		if ret, ok := body[0].(*syntax.ReturnStmt); ok && ret.Arrow {
+			return ret.Val
+		}
 	}
 
-	return 0
+	return nil
 }
 
 func exprPrec(e syntax.Expr) int {
 	switch x := e.(type) {
 	case *syntax.Binary:
-		return precOf(x.Op)
+		return syntax.Precedence(x.Op)
+	case *syntax.RangeEx:
+		return syntax.Precedence(syntax.Dot2)
+	case *syntax.CallEx:
+		if x.Pipe {
+			return 0
+		}
+	case *syntax.MatchEx:
+		if x.Conditional {
+			return 0
+		}
+	case *syntax.FnLit:
+		if arrowExpr(x.Body) != nil {
+			return 0
+		}
 	case *syntax.Unary:
 		return 8
 	}
@@ -440,7 +433,7 @@ func (f *fmtter) exprRaw(e syntax.Expr, indent int) string {
 		op := map[syntax.Kind]string{syntax.Minus: "-", syntax.Not: "!", syntax.Amp: "&"}[x.Op]
 		return op + f.expr(x.X, 8, indent)
 	case *syntax.Binary:
-		p := precOf(x.Op)
+		p := syntax.Precedence(x.Op)
 		op := map[syntax.Kind]string{
 			syntax.Plus: "+", syntax.Minus: "-", syntax.Star: "*", syntax.Slash: "/",
 			syntax.Percent: "%", syntax.Eq: "==", syntax.Neq: "!=", syntax.Lt: "<",
@@ -453,12 +446,33 @@ func (f *fmtter) exprRaw(e syntax.Expr, indent int) string {
 	case *syntax.RangeEx:
 		return f.expr(x.Lo, 5, indent) + ".." + f.expr(x.Hi, 6, indent)
 	case *syntax.CallEx:
+		args := x.Args
+		name := f.expr(x.Callee, 9, indent)
+
+		if x.Pipe {
+			input := f.expr(args[0], 0, indent)
+			// 行首 fn 和 if 会被读成声明和语句。匿名函数体也会吞掉后续管道。
+			_, fn := args[0].(*syntax.FnLit)
+
+			choice, match := args[0].(*syntax.MatchEx)
+			if fn || match && choice.Conditional {
+				input = "(" + input + ")"
+			}
+
+			name = input + " |> " + name
+
+			args = args[1:]
+			if len(args) == 0 {
+				return name
+			}
+		}
+
 		var as []string
-		for _, a := range x.Args {
+		for _, a := range args {
 			as = append(as, f.expr(a, 0, indent))
 		}
 
-		return f.expr(x.Callee, 9, indent) + "(" + strings.Join(as, ", ") + ")"
+		return name + "(" + strings.Join(as, ", ") + ")"
 	case *syntax.IndexEx:
 		return f.expr(x.Obj, 9, indent) + "[" + f.expr(x.Idx, 0, indent) + "]"
 	case *syntax.SliceEx:
@@ -489,6 +503,11 @@ func (f *fmtter) exprRaw(e syntax.Expr, indent int) string {
 
 		return "[" + strings.Join(is, ", ") + "]"
 	case *syntax.MatchEx:
+		if x.Conditional {
+			return "if " + f.expr(x.Scrut, 0, indent) + " { " + f.expr(x.Arms[0].Body, 0, indent) +
+				" } else { " + f.expr(x.Arms[1].Body, 0, indent) + " }"
+		}
+
 		var b strings.Builder
 		b.WriteString("match " + f.expr(x.Scrut, 0, indent) + " {\n")
 
@@ -500,19 +519,9 @@ func (f *fmtter) exprRaw(e syntax.Expr, indent int) string {
 
 		return b.String()
 	case *syntax.FnLit:
-		var ps []string
-
-		for _, p := range x.Params {
-			if p.Typ == nil {
-				ps = append(ps, p.Name)
-			} else {
-				ps = append(ps, p.Name+": "+typ(p.Typ))
-			}
-		}
-
-		sig := "fn(" + strings.Join(ps, ", ") + ")"
-		if x.Ret != nil {
-			sig += ": " + typ(x.Ret)
+		sig := "fn" + signature(x.TypeParams, x.Params, x.Ret)
+		if e := arrowExpr(x.Body); e != nil {
+			return sig + " => " + f.expr(e, 0, indent)
 		}
 
 		f2 := &fmtter{lines: []string{}, cm: f.cm}

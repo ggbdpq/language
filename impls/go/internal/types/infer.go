@@ -429,11 +429,13 @@ func (c *checker) arithType(x *syntax.Binary, l, r *Type) *Type {
 	return Invalid
 }
 
-func (c *checker) requireBool(e syntax.Expr, what string) {
+func (c *checker) requireBool(e syntax.Expr, what string) *Type {
 	t := c.infer(e)
 	if IsConcrete(t) && t.Kind != KBool {
 		c.errf(e.Pos(), E3011, "%s须为 bool，得到 %s", what, t.String())
 	}
+
+	return t
 }
 
 // ———— 调用 ————
@@ -778,7 +780,13 @@ func (c *checker) inferArrLit(x *syntax.ArrLit) *Type {
 // ———— match ————
 
 func (c *checker) inferMatch(x *syntax.MatchEx) *Type {
-	scrut := c.infer(x.Scrut)
+	var scrut *Type
+	if x.Conditional {
+		scrut = c.requireBool(x.Scrut, "if 条件")
+	} else {
+		scrut = c.infer(x.Scrut)
+	}
+
 	kind, ok := c.classifyMatch(x)
 	c.out.MatchKind[x] = kind
 

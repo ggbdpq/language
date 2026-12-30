@@ -10,6 +10,7 @@ package gen
 
 import (
 	"bytes"
+	"go/format"
 	"lang-go/internal/interp"
 	"lang-go/internal/load"
 	"lang-go/internal/pipeline"
@@ -21,6 +22,43 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestGeneratedSourceIsFormatted(t *testing.T) {
+	t.Parallel()
+
+	src := transpile(t, "fn inc(x: int): int => x + 1\nfn main() { 2 |> inc |> println }")
+
+	out, err := format.Source([]byte(src))
+	if err != nil || string(out) != src {
+		t.Fatalf("运行时与声明拼接后应符合 gofmt: %v", err)
+	}
+}
+
+func TestIntComparisons(t *testing.T) {
+	t.Parallel()
+
+	const program = `struct Item { qty: int, stock: int }
+fn check(item: Item) {
+    println(item.qty == item.stock, item.qty != item.stock, item.qty < item.stock,
+            item.qty <= item.stock, item.qty > item.stock, item.qty >= item.stock)
+}
+fn main() {
+    check(Item{qty: 3, stock: 3})
+    check(Item{qty: -1, stock: 0})
+    check(Item{qty: 9007199254740993, stock: 9007199254740992})
+}`
+
+	src := transpile(t, program)
+
+	_, body, ok := strings.Cut(src, "func lf_check(")
+	if !ok || strings.Contains(body, "langGoEq(") || strings.Contains(body, "langGoRel") {
+		t.Fatalf("整数比较仍走动态分派: %s", body)
+	}
+
+	if got, want := goRun(t, src), interpRun(t, program); got != want {
+		t.Fatalf("整数比较不一致: got %q, want %q", got, want)
+	}
+}
 
 func transpile(t *testing.T, src string) string {
 	t.Helper()

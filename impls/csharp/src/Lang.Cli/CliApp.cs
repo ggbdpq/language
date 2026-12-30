@@ -27,7 +27,7 @@ public static class CliApp
           test [目录]              运行 *_test.lang-go 里的 test* 函数
           check [目录] [--json]    语义检查（有诊断退出码 1）
           fmt [目录]               就地规范化 .lang-go（不递归）
-          build [go|js] [目录]     降形 + 生成产物到 out/
+          build [go|js|wasm] [目录] 降形 + 生成产物到 out/
           verify [目录] [--json]   九段全管线验证
           inspect                  symbols|refs|type|effects|callers|callees|impact [目录] [--json]
           dump                     ast|ir [目录]（确定性调试视图）

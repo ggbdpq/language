@@ -3,12 +3,12 @@ using Xunit;
 
 namespace Lang.Conformance.Tests;
 
-/// <summary>套件扫描器专项（布局规则 + 仓库真值 151 case）。</summary>
+/// <summary>套件扫描器专项（布局规则 + 仓库真值 152 case）。</summary>
 public class ScanTests
 {
-    /// <summary>仓库真值：conformance/ 恰好 151 个 case（仓库实测数；套件扩容时同步更新本断言）。</summary>
+    /// <summary>仓库真值：conformance/ 恰好 152 个 case（仓库实测数；套件扩容时同步更新本断言）。</summary>
     [Fact]
-    public void Real_suite_has_exactly_151_parsable_cases()
+    public void Real_suite_has_exactly_152_parsable_cases()
     {
         var root = SuiteScanner.DefaultSuiteRoot();
 
@@ -16,7 +16,7 @@ public class ScanTests
             SuiteScanner.TryScan(root, out var cases, out var failures),
             $"套件扫描应零失败，实际 {failures.Count} 条：{string.Join("; ", failures.Take(5).Select(f => $"{f.Path}: {f.Reason}"))}");
 
-        Assert.Equal(151, cases.Count);
+        Assert.Equal(152, cases.Count);
         // 确定性：两次扫描逐项相等（含目录路径与解析内容；record 成员含 List，按指纹逐项比）
         static string Fingerprint(ScannedCase c) =>
             System.Text.Json.JsonSerializer.Serialize(c.Case) + "|" + c.Dir;

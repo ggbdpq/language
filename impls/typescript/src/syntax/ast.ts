@@ -130,6 +130,7 @@ export interface Arm {
   readonly span: Span;
 }
 export interface MatchEx {
+  readonly conditional?: boolean;
   readonly kind: "match";
   readonly scrut: Expr;
   readonly arms: readonly Arm[];
