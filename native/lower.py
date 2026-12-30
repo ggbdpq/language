@@ -7,6 +7,8 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "impls/python/src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from typed import typed_source
 from lang_py.errors import DiagnosticList, LangError, LexError, ParseError
 from lang_py.ir import nodes as I
 from lang_py.pipeline import format_diags, load_analyze
@@ -40,6 +42,7 @@ class Module:
 
     def function(self, index, fn, captures=()):
         out = Function(self)
+        out.lines.append("let frame = " + self.primitive("mark"))
         for i, local in enumerate(captures):
             out.cells[local] = out.call("at", "env", str(i))
         params = list(fn.params)
@@ -48,7 +51,7 @@ class Module:
         for i, local in enumerate(params):
             out.bind(local, out.call("at", "args", str(i)))
         if not out.block(fn.body):
-            out.lines.append("return 0")
+            out.lines.append("return " + self.primitive("release", "frame", "0"))
         self.functions.extend([f"fn f{index}(env: int, args: int): int {{", *out.lines, "}"])
 
     def source(self):
@@ -88,6 +91,7 @@ class Function:
         self.lines = []
         self.cells = {}
         self.serial = 0
+        self.iterators = []
 
     def temp(self, rhs, mutable=False):
         self.serial += 1
@@ -134,6 +138,12 @@ class Function:
         self.cells = saved
         return exits
 
+    def loop_header(self):
+        # 只在语句边界释放，表达式临时值不会跨过此处；迭代器和捕获槽也是根。
+        self.lines.append("while true {")
+        roots = self.pack([*self.cells.values(), *self.iterators])
+        self.effect("release", "frame", roots)
+
     def statement(self, s):
         if isinstance(s, I.Let):
             self.bind(s.local, self.expr(s.init))
@@ -143,7 +153,7 @@ class Function:
             self.expr(s.x)
         elif isinstance(s, I.Return):
             value = self.call("copy", self.expr(s.val)) if s.val else "0"
-            self.lines.append("return " + value)
+            self.lines.append("return " + self.m.primitive("release", "frame", value))
             return True
         elif isinstance(s, I.If):
             self.lines.append(f"if {self.call('truth', self.expr(s.cond))} != 0 {{")
@@ -155,17 +165,20 @@ class Function:
         elif isinstance(s, (I.While, I.ForIn)):
             saved = self.cells.copy()
             if isinstance(s, I.While):
-                self.lines.append("while true {")
+                self.loop_header()
                 self.lines.append(f"if {self.call('truth', self.expr(s.cond))} == 0 {{ break }}")
             else:
                 it = self.call("iter", self.expr(s.iter))
-                self.lines.append("while true {")
+                self.iterators.append(it)
+                self.loop_header()
                 item = self.call("next", it)
                 self.lines.append(f"if {item} == 0 {{ break }}")
                 self.bind(s.var, item)
             self.block(s.body)
             self.lines.append("}")
             self.cells = saved
+            if isinstance(s, I.ForIn):
+                self.iterators.pop()
         elif isinstance(s, (I.Break, I.Continue)):
             self.lines.append("break" if isinstance(s, I.Break) else "continue")
             return True
@@ -248,7 +261,8 @@ class Function:
         if isinstance(x, I.Try):
             value = self.expr(x.x)
             ok = self.call("tag", value, self.text("Ok"))
-            self.lines.append(f"if {ok} == 0 {{ return {value} }}")
+            escaped = self.m.primitive("release", "frame", value)
+            self.lines.append(f"if {ok} == 0 {{ return {escaped} }}")
             return self.call("at", value, "0")
         if isinstance(x, I.Match):
             return self.match(x)
@@ -316,7 +330,8 @@ class Function:
 if __name__ == "__main__":
     try:
         _, analyzed = load_analyze(".")
-        print(Module(analyzed.prog).source())
+        static = typed_source(analyzed.prog)
+        print("// typed" + static if static else Module(analyzed.prog).source())
     except DiagnosticList as error:
         # str(DiagnosticList) 只显示首条，构建失败必须保留同一次检查的全部诊断。
         sys.exit(format_diags(error.diags))

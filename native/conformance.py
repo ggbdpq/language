@@ -68,7 +68,7 @@ def check(host, source, case):
             if r.returncode:
                 raise RuntimeError((target, r.returncode, r.stdout, r.stderr))
         ir = (root / "out/main.ll").read_bytes()
-        if b"define i64 @lg_main()" not in ir:
+        if not re.search(rb"^define (?:noundef )?i64 @lg_main\(\)", ir, re.MULTILINE):
             raise RuntimeError("missing LLVM entry point")
         r = subprocess.run([root / "out/main"], cwd=root, capture_output=True, timeout=10)
         got = r.returncode, r.stdout, r.stderr

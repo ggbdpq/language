@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <deque>
 #include <utility>
+#include <unordered_map>
 #include <numeric>
 #include <string>
 #include <vector>
@@ -23,6 +24,8 @@ struct Value {
     double real = 0;
     string text;
     vector<W> keys, items;
+    std::unordered_multimap<size_t, size_t> index;
+    bool marked = false;
     explicit Value(Kind k) : kind(k) {}
 };
 
@@ -32,13 +35,24 @@ static std::deque<Value> heap{Value(Unit)};
     std::fprintf(stderr, "%s\n", s.c_str());
     std::exit(1);
 }
+// 句柄不移动；活跃顺序与槽号分开，允许跨帧逃逸并复用已释放的槽。
+static vector<W> live, available;
 static W make(Kind k, W n = 0) {
-    heap.emplace_back(k);
-    heap.back().n = n;
-    return W(heap.size() - 1);
+    W id;
+    if (available.empty()) {
+        id = W(heap.size());
+        heap.emplace_back(k);
+    } else {
+        id = available.back();
+        available.pop_back();
+        heap[id].kind = k;
+    }
+    heap[id].n = n;
+    live.push_back(id);
+    return id;
 }
 static Value &val(W id) {
-    if (id <= 0 || uint64_t(id) >= heap.size()) fail("invalid value");
+    if (id <= 0 || uint64_t(id) >= heap.size() || heap[id].kind == Unit) fail("invalid value");
     return heap[size_t(id)];
 }
 static Value &as(W id, Kind k) {
@@ -138,13 +152,64 @@ static bool less(W a, W b) {
     if (l.kind == Real) return l.real < r.real;
     return as(a, Int).n < r.n;
 }
+// 顺序仍由 keys/items 决定，哈希桶仅定位；碰撞必须再做值比较。
+static size_t hashKey(W id) {
+    auto &v = val(id);
+    switch (v.kind) {
+    case Text: return std::hash<string>{}(v.text);
+    case Bool: case Int: return std::hash<W>{}(v.n);
+    case Real: return std::hash<double>{}(v.real);
+    case Variant: {
+        size_t h = std::hash<string>{}(v.text);
+        for (W item : v.items) h = 31 * h + hashKey(item);
+        return h;
+    }
+    default: fail("invalid key");
+    }
+}
 static size_t lookup(const Value &v, W key) {
-    for (size_t i = 0; i < v.keys.size(); ++i)
-        if (equal(v.keys[i], key)) return i;
+    if (v.kind == Map) {
+        auto range = v.index.equal_range(hashKey(key));
+        for (auto it = range.first; it != range.second; ++it)
+            if (equal(v.keys[it->second], key)) return it->second;
+    } else {
+        for (size_t i = 0; i < v.keys.size(); ++i)
+            if (equal(v.keys[i], key)) return i;
+    }
     return v.keys.size();
 }
 
 extern "C" {
+W lg_v_mark() { return W(live.size()); }
+W lg_v_release(W frame, W root) {
+    // 调用者的临时量、全局和入参在帧前缀；写回外层容器的对象沿边保留。
+    if (frame < 0 || size_t(frame) > live.size()) fail("invalid frame");
+    vector<W> todo(live.begin(), live.begin() + frame);
+    todo.push_back(root);
+    while (!todo.empty()) {
+        W id = todo.back();
+        todo.pop_back();
+        if (!id || val(id).marked) continue;
+        auto &v = val(id);
+        v.marked = true;
+        if (v.kind == Cell || v.kind == Ref) todo.push_back(v.n);
+        todo.insert(todo.end(), v.items.begin(), v.items.end());
+        todo.insert(todo.end(), v.keys.begin(), v.keys.end());
+    }
+    size_t n = 0;
+    for (W id : live) {
+        auto &v = heap[id];
+        if (v.marked) {
+            v.marked = false;
+            live[n++] = id;
+        } else {
+            v = Value(Unit);
+            available.push_back(id);
+        }
+    }
+    live.resize(n);
+    return root;
+}
 W lg_v_integer(W n) { return make(Int, n); }
 W lg_v_boolean(W n) { return make(Bool, !!n); }
 W lg_v_truth(W id) { return as(id, Bool).n; }
@@ -198,6 +263,7 @@ W lg_v_set(W obj, W key, W value) {
     } else if (v.kind == Map || v.kind == Record) {
         auto i = lookup(v, key);
         if (i == v.keys.size()) {
+            if (v.kind == Map) v.index.emplace(hashKey(key), i);
             v.keys.push_back(key);
             v.items.push_back(item);
         } else v.items[i] = item;
@@ -501,8 +567,7 @@ class Json {
         need('}');
         W sorted = make(Map);
         for (size_t k : keyOrder(val(id))) {
-            val(sorted).keys.push_back(val(id).keys[k]);
-            val(sorted).items.push_back(val(id).items[k]);
+            lg_v_set(sorted, val(id).keys[k], val(id).items[k]);
         }
         return sorted;
     }

@@ -64,7 +64,7 @@ fn main() {
 
 ## LLVM 原生核心（实验性）
 
-五套 CLI 各自支持 `bootstrap`、`check --contracts`、`build llvm` 和 `build native`。先读[构建步骤、契约和支持范围](specs/native.md)。自举的是原生编译器核心，不是整个工具链。扩展语法复用 Python 前端的 Core IR；[原生一致性门禁](native/conformance.py)逐套实测 121 个运行用例和 31 个诊断用例，同时比对 LLVM IR、结构化诊断和两条构建路径的拒绝行为。
+五套 CLI 各自支持 `bootstrap`、`check --contracts`、`build llvm` 和 `build native`。先读[构建步骤、契约和支持范围](specs/native.md)。自举的是原生编译器核心，不是整个工具链。扩展语法复用 Python 前端的 Core IR，静态布局子集通过 Clang C++17 生成 LLVM，其余沿用装箱路径；[原生一致性门禁](native/conformance.py)逐套实测 121 个运行用例和 31 个诊断用例，同时比对 LLVM IR、结构化诊断和两条构建路径的拒绝行为。
 
 ## 仓库结构
 

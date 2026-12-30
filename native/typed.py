@@ -1,0 +1,369 @@
+"""已检查的 Core IR → 静态布局 → Clang LLVM。不能证明布局时整模块保留原 ABI。"""
+from lang_py.ir import nodes as I
+from lang_py.typesys.model import TK
+
+
+class Dynamic(Exception):
+    """需要动态表示或尚不能保持语义的操作。"""
+
+
+def require(ok):
+    if not ok:
+        raise Dynamic
+
+
+# 用户名不进入 C++ 标识符空间。
+def ident(s):
+    return "u" + s.encode().hex()
+
+
+def typ(t):
+    if t is None:
+        return "void"
+    if t.kind in (TK.INT, TK.FLOAT, TK.BOOL, TK.STRING, TK.ERROR, TK.UNIT):
+        return {TK.INT: "Word", TK.FLOAT: "double", TK.BOOL: "bool",
+                TK.STRING: "Text", TK.ERROR: "Error", TK.UNIT: "void"}[t.kind]
+    if t.kind in (TK.STRUCT, TK.ENUM):
+        return ident(t.sym.name)
+    if t.kind == TK.TYPE_ARG:
+        return ident(t.name)
+    if t.kind == TK.SLICE:
+        require(t.elem.kind not in (TK.SLICE, TK.BOOL))
+        return f"Array<{typ(t.elem)}>"
+    if t.kind == TK.RESULT:
+        require(t.ret.kind == TK.ERROR and t.params[0].kind != TK.SLICE)
+        return f"Outcome<{typ(t.params[0])}>"
+    if t.kind == TK.OPTION:
+        require(t.elem.kind != TK.SLICE)
+        return f"Maybe<{typ(t.elem)}>"
+    raise Dynamic
+
+
+HEADER = r"""
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <charconv>
+#include <vector>
+#include <memory>
+using Word = long long;
+using Text = const char*;
+struct Error { Text msg; };
+template<class T> struct Outcome { int tag; T ok; Error error; };
+template<class T> struct Maybe { int tag; T value; };
+template<class T> using Array = std::vector<T>*;
+[[noreturn]] static void die(Text why) { std::fprintf(stderr,"%s\n",why); std::exit(1); }
+template<class T> static T& element(Array<T> a, Word i) {
+    if ((unsigned long long)i >= a->size()) die("index out of bounds");
+    return (*a)[i];
+}
+static void display(Word v) { std::printf("%lld",v); }
+static void display(bool v) { std::fputs(v?"true":"false",stdout); }
+static void display(Text v) { std::fputs(v,stdout); }
+static void display(double v) {
+    if (v==0) { std::putchar('0'); return; }
+    char buf[64]; auto r=std::to_chars(buf,buf+sizeof(buf),v);
+    if (r.ec!=std::errc()) die("float format");
+    std::fwrite(buf,1,r.ptr-buf,stdout);
+}
+template<class T> static void display(Maybe<T> v) {
+    if (v.tag) { std::fputs("None",stdout); return; }
+    std::fputs("Some(",stdout); display(v.value); std::putchar(')');
+}
+static Word quotient(Word x,Word y) {
+    if(!y) die("division by zero");
+    return y==-1 ? -x : x/y;
+}
+static Word remainder(Word x,Word y) {
+    if(!y) die("division by zero");
+    return y==-1 ? 0 : x%y;
+}
+"""
+
+
+class Emitter:
+    def __init__(self, p):
+        self.p = p
+        self.ids = {f.sym: "fn" + str(i) for i, f in enumerate(p.fns)}
+        self.tags = {}
+        self.fields = {}
+        self.names = {}
+        self.serial = 0
+        self.lines = [HEADER]
+
+    def fresh(self):
+        self.serial += 1
+        return "v" + str(self.serial)
+
+    def name(self, local):
+        if local not in self.names:
+            self.names[local] = self.fresh()
+        return self.names[local]
+
+    def emit(self, s):
+        self.lines.append(s)
+
+    def save(self, rhs):
+        n = self.fresh()
+        self.emit(f"auto {n} = {rhs};")
+        return n
+
+    def signature(self, f):
+        require(not f.extern and f.recv is None)
+        args = ", ".join(typ(x.typ) + " " + self.name(x) for x in f.params)
+        prefix = ""
+        if f.type_params:
+            prefix = "template<" + ",".join("class " + ident(t) for t in f.type_params) + "> "
+        # 借用只在调用期有效，源语言返回/嵌套的容器走有所有权的路径。
+        require(not f.ret or f.ret.kind not in (TK.SLICE, TK.UNKNOWN))
+        return f"{prefix}static {typ(f.ret)} {self.ids[f.sym]}({args})"
+
+    def source(self):
+        require(self.p.main and not self.p.main.params and not self.p.globals)
+        # 避免把小型动态脚本也交给 C++ 前端。
+        require(self.p.structs or self.p.enums or any(f.type_params for f in self.p.fns)
+                or any(x.typ and x.typ.kind == TK.SLICE for f in self.p.fns for x in f.params))
+        defined = set()
+        for s in self.p.structs:
+            require(not s.type_params)
+            self.fields[s.name] = [a.name for a in s.fields]
+            self.emit("struct " + ident(s.name) + " {")
+            for a in s.fields:
+                require(a.typ and (a.typ.kind in (TK.INT, TK.FLOAT, TK.STRING, TK.BOOL)
+                        or (a.typ.kind == TK.STRUCT and a.typ.sym.name in defined)))
+                self.emit(typ(a.typ) + " " + ident(a.name) + ";")
+            self.emit("};")
+            defined.add(s.name)
+        for e in self.p.enums:
+            require(not e.type_params)
+            self.emit("struct " + ident(e.name) + " { int tag;")
+            for i, c in enumerate(e.cases):
+                fields = []
+                for j, t in enumerate(c.payloads):
+                    require(t and (t.kind in (TK.INT, TK.FLOAT, TK.STRING, TK.BOOL)
+                            or (t.kind == TK.STRUCT and t.sym.name in defined)))
+                    fields.append(f"p{i}_{j}")
+                    self.emit(typ(t) + " " + fields[-1] + ";")
+                self.tags[c.name] = (i, fields)
+            self.emit("};")
+        for f in self.p.fns:
+            self.emit(self.signature(f) + ";")
+        for f in self.p.fns:
+            self.fn = f
+            self.emit(self.signature(f) + "{")
+            self.block(f.body)
+            if typ(f.ret) != "void":
+                self.emit('die("missing return");')
+            self.emit("}")
+        self.emit('extern "C" void rt_init() {}')
+        self.emit('extern "C" Word lg_main() { ' + self.ids[self.p.main.sym] + '(); return 0; }')
+        return "\n".join(self.lines)
+
+    def block(self, body):
+        for s in body:
+            if isinstance(s, I.Let):
+                name = self.name(s.local)
+                if isinstance(s.init, I.SliceLit):
+                    # 不逃逸的数组在词法作用域拥有缓冲，别名、函数参数仅借用。
+                    t = s.local.typ
+                    require(t and t.kind == TK.SLICE)
+                    typ(t)
+                    self.emit(f"std::vector<{typ(t.elem)}> {name}_buf;")
+                    self.emit(f"auto {name} = &{name}_buf;")
+                    for a in s.init.elems:
+                        require(a.typ.kind == t.elem.kind)
+                        self.emit(f"{name}->push_back({self.expr(a)});")
+                else:
+                    value = self.expr(s.init)
+                    self.emit(f"auto {name} = {value};")
+            elif isinstance(s, I.Eval):
+                self.expr(s.x, True)
+            elif isinstance(s, I.Assign):
+                require(s.op in ("=", "+=", "-=", "*=", "/="))
+                require(not isinstance(s.target, I.LocalGet) or s.target.local.typ.kind != TK.SLICE)
+                lhs = self.place(s.target)
+                old = self.save(lhs) if s.op != "=" else None
+                rhs = self.expr(s.val)
+                if old:
+                    rhs = self.binary(s.op[0], old, rhs, s.target.typ)
+                self.emit(f"{lhs} = {rhs};")
+            elif isinstance(s, I.Return):
+                if s.val:
+                    require(s.val.typ.kind != TK.SLICE)
+                    self.emit("return " + self.expr(s.val) + ";")
+                else:
+                    self.emit("return;")
+            elif isinstance(s, I.If):
+                self.emit("if (" + self.expr(s.cond) + ") {")
+                self.block(s.then)
+                self.emit("} else {")
+                self.block(s.els)
+                self.emit("}")
+            elif isinstance(s, I.While):
+                self.emit("for (;;) {")
+                self.emit("if (!" + self.expr(s.cond) + ") break;")
+                self.block(s.body)
+                self.emit("}")
+            elif isinstance(s, I.ForIn):
+                n = self.name(s.var)
+                if isinstance(s.iter, I.Range):
+                    lo, hi = self.expr(s.iter.lo), self.expr(s.iter.hi)
+                    self.emit(f"for (Word {n}={lo}; {n}<{hi}; ++{n}) {{")
+                else:
+                    require(s.iter.typ.kind == TK.SLICE)
+                    arr = self.expr(s.iter)
+                    length = self.save(arr + "->size()")
+                    i = self.fresh()
+                    self.emit(f"for (size_t {i}=0; {i}<{length}; ++{i}) {{")
+                    self.emit(f"auto {n}=(*{arr})[{i}];")
+                self.block(s.body)
+                self.emit("}")
+            elif isinstance(s, (I.Break, I.Continue)):
+                self.emit("break;" if isinstance(s, I.Break) else "continue;")
+            else:
+                raise Dynamic
+
+    def place(self, x):
+        if isinstance(x, I.LocalGet):
+            require(x.local in self.names)
+            return self.names[x.local]
+        if isinstance(x, I.Field):
+            return self.place(x.obj) + "." + ident(x.name)
+        if isinstance(x, I.Index):
+            require(x.obj.typ.kind == TK.SLICE)
+            return f"element({self.expr(x.obj)}, {self.expr(x.idx)})"
+        raise Dynamic
+
+    def binary(self, op, a, b, t):
+        require(op in ("+", "-", "*", "/", "%", "&", "|", "^", "<", ">", "<=", ">=", "==", "!="))
+        if t.kind == TK.STRING:
+            require(op in ("==", "!=", "<", ">", "<=", ">="))
+            return f"std::strcmp({a},{b}) {op} 0"
+        require(t.kind in (TK.INT, TK.FLOAT, TK.BOOL))
+        if op in ("/", "%") and t.kind == TK.INT:
+            return ("quotient" if op == "/" else "remainder") + f"({a},{b})"
+        return f"({a} {op} {b})"
+
+    def variant(self, name):
+        if name in ("Ok", "Err"):
+            return (0, ["ok"]) if name == "Ok" else (1, ["error"])
+        if name in ("Some", "None"):
+            return (0, ["value"]) if name == "Some" else (1, [])
+        require(name in self.tags)
+        return self.tags[name]
+
+    def expr(self, x, effect=False):
+        if isinstance(x, I.Const):
+            if x.kind == I.ConstKind.INT:
+                return f"Word({x.i64})"
+            if x.kind == I.ConstKind.BOOL:
+                return "true" if x.b else "false"
+            if x.kind == I.ConstKind.FLOAT:
+                require(abs(x.f64) < float("inf"))
+                return repr(x.f64)
+            require("\0" not in x.s)
+            return 'Text("' + ''.join(f'\\x{c:02x}' for c in x.s.encode()) + '")'
+        if isinstance(x, I.LocalGet):
+            return self.save(self.place(x))
+        if isinstance(x, I.Index):
+            return self.save(self.place(x))
+        if isinstance(x, I.Field):
+            field = "msg" if x.obj.typ.kind == TK.ERROR else ident(x.name)
+            return self.save(self.expr(x.obj) + "." + field)
+        if isinstance(x, I.Unary):
+            require(x.op in ("-", "!"))
+            return self.save(x.op + self.expr(x.x))
+        if isinstance(x, I.Binary):
+            a = self.expr(x.l)
+            if x.op in ("&&", "||"):
+                out = self.save(a)
+                self.emit("if (" + ("!" if x.op == "||" else "") + out + ") {")
+                self.emit(f"{out} = {self.expr(x.r)};")
+                self.emit("}")
+                return out
+            return self.save(self.binary(x.op, a, self.expr(x.r), x.l.typ))
+        if isinstance(x, I.StructLit):
+            fields = {a.name: self.expr(a.val) for a in x.fields}
+            order = self.fields[x.struct.name]
+            require(set(fields) == set(order))
+            return self.save(ident(x.struct.name) + "{" + ",".join(fields[k] for k in order) + "}")
+        if isinstance(x, I.Ctor):
+            tag, fields = self.variant(x.sym.name)
+            t = x.typ
+            if t.kind in (TK.RESULT, TK.OPTION):
+                require(self.fn.ret and self.fn.ret.kind == t.kind)
+                t = self.fn.ret
+            out = self.save(typ(t) + "{}")
+            self.emit(f"{out}.tag={tag};")
+            require(len(fields) == len(x.args))
+            for field, value in zip(fields, x.args):
+                self.emit(f"{out}.{field}={self.expr(value)};")
+            return out
+        if isinstance(x, I.Try):
+            require(self.fn.ret and self.fn.ret.kind == TK.RESULT)
+            value = self.expr(x.x)
+            self.emit(f"if ({value}.tag) return {{1, {{}}, {value}.error}};")
+            return self.save(value + ".ok")
+        if isinstance(x, I.Match):
+            value = self.expr(x.scrut)
+            result, done = self.fresh(), self.fresh()
+            require(x.typ.kind not in (TK.UNKNOWN, TK.UNIT, TK.SLICE))
+            self.emit(f"{typ(x.typ)} {result}{{}}; bool {done}=false;")
+            for arm in x.arms:
+                pat = arm.pat
+                cond, bindings = "true", []
+                if isinstance(pat, I.CtorPat):
+                    tag, fields = self.variant(pat.sym.name)
+                    cond = f"{value}.tag=={tag}"
+                    require(len(fields) == len(pat.subs))
+                    bindings = zip(pat.subs, fields)
+                elif isinstance(pat, I.LitPat):
+                    cond = self.binary("==", value, self.expr(pat.val), pat.val.typ)
+                else:
+                    require(isinstance(pat, I.WildPat))
+                self.emit(f"if (!{done} && ({cond})) {{")
+                for sub, field in bindings:
+                    if isinstance(sub, I.WildPat):
+                        continue
+                    require(isinstance(sub, I.BindPat))
+                    self.emit(f"auto {self.name(sub.local)}={value}.{field};")
+                self.emit(f"{result}={self.expr(arm.body)}; {done}=true;")
+                self.emit("}")
+            self.emit(f'if (!{done}) die("no matching arm");')
+            return result
+        if isinstance(x, I.Call):
+            require(not x.recv and not x.callee)
+            args = [self.expr(a) for a in x.args]
+            if x.builtin == "err":
+                return self.save("Error{" + args[0] + "}")
+            if x.builtin == "len":
+                require(x.args[0].typ.kind == TK.SLICE)
+                return self.save(f"Word({args[0]}->size())")
+            if x.builtin == "push":
+                require(effect)
+                self.emit(f"{args[0]}->push_back({args[1]});")
+                return ""
+            if x.builtin in ("print", "println"):
+                require(effect)
+                for i, a in enumerate(x.args):
+                    require(a.typ.kind in (TK.INT, TK.FLOAT, TK.BOOL, TK.STRING, TK.TYPE_ARG, TK.OPTION))
+                    if i:
+                        self.emit("std::putchar(' ');")
+                    self.emit(f"display({args[i]});")
+                if x.builtin == "println":
+                    self.emit("std::putchar(10);")
+                return ""
+            require(x.fn in self.ids)
+            call = self.ids[x.fn] + "(" + ", ".join(args) + ")"
+            if effect:
+                self.emit(call + ";")
+                return ""
+            return self.save(call)
+        raise Dynamic
+
+
+def typed_source(prog):
+    try:
+        return Emitter(prog).source()
+    except Dynamic:
+        return None
