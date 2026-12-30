@@ -25,12 +25,45 @@ pub fn version_line() -> String {
 
 /// 用法文本（stdout/stderr 共用）。
 pub fn usage() -> String {
-    "lang-rs 工具链\n\n用法: lang-cli <命令> [参数]\n\n命令:\n  run [dir]                装载目录并执行（目录即包，默认当前目录）\n  check [dir] [--json]     语义检查（稳定诊断码；有诊断 exit 1）\n  test [dir]               执行 *_test.lang-go 里的 test* 函数（前缀、无参）\n  fmt [dir]                就地格式化目录内 .lang-go（幂等）\n  build [go|js|wasm] [dir] 编译并写 out/main.go、out/main.mjs 或 out/main.wasm\n  verify [dir] [--json]    九段全管线验证（parse→…→differential）\n  inspect symbols|refs|type|effects|callers|callees|impact [dir] [--json]\n                           语义查询（SymbolId/graph 事实面）\n  dump ast|hir|ir [dir]    编译器内部树调试输出（确定性）\n  refactor rename|organize-imports|safe-remove [--symbol N] [--to NAME] [--apply] [--json]\n                           语义级重构（默认 dry-run，--apply 落盘 + 验证闭环）\n  version, --version, -V   打印版本\n  help, --help, -h         打印本帮助\n"
+    "lang-rs 工具链\n\n用法: lang-cli <命令> [参数]\n\n命令:\n  run [dir]                装载目录并执行（目录即包，默认当前目录）\n  check [dir] [--json]     语义检查（稳定诊断码；有诊断 exit 1）\n  test [dir]               执行 *_test.lang-go 里的 test* 函数（前缀、无参）\n  fmt [dir]                就地格式化目录内 .lang-go（幂等）\n  bootstrap | build llvm | build native | check --contracts\n  build [go|js|wasm] [dir] 编译并写 out/main.go、out/main.mjs 或 out/main.wasm\n  verify [dir] [--json]    九段全管线验证（parse→…→differential）\n  inspect symbols|refs|type|effects|callers|callees|impact [dir] [--json]\n                           语义查询（SymbolId/graph 事实面）\n  dump ast|hir|ir [dir]    编译器内部树调试输出（确定性）\n  refactor rename|organize-imports|safe-remove [--symbol N] [--to NAME] [--apply] [--json]\n                           语义级重构（默认 dry-run，--apply 落盘 + 验证闭环）\n  version, --version, -V   打印版本\n  help, --help, -h         打印本帮助\n"
         .to_string()
 }
 
 /// 入口分派（返回进程退出码）。
 pub fn cli_main(args: &[String]) -> i32 {
+    let mode = match args.first().map(String::as_str) {
+        Some("bootstrap") => Some("bootstrap"),
+        Some("check") if args.iter().any(|a| a == "--contracts") => Some("contracts"),
+        Some("build") => args
+            .get(1)
+            .map(String::as_str)
+            .filter(|s| matches!(*s, "native" | "llvm")),
+        _ => None,
+    };
+    if let Some(mode) = mode {
+        if args.len() != if mode == "bootstrap" { 1 } else { 2 } {
+            return 2;
+        }
+        let home =
+            std::path::PathBuf::from(std::env::var_os("LANG_GO_NATIVE_HOME").unwrap_or_default());
+        if !home.is_absolute() {
+            eprintln!("请设置 LANG_GO_NATIVE_HOME 为 native 绝对路径");
+            return 1;
+        }
+        return match std::env::current_exe().and_then(|exe| {
+            std::process::Command::new("node")
+                .arg(home.join("driver.mjs"))
+                .args(["rust", mode])
+                .arg(exe)
+                .status()
+        }) {
+            Ok(s) => s.code().unwrap_or(1),
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        };
+    }
     match args.first().map(String::as_str) {
         None => {
             eprint!("{}", usage());

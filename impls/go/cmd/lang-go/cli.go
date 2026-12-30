@@ -26,6 +26,7 @@ import (
 	"lang-go/internal/refactor"
 	"lang-go/internal/syntax"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -58,10 +59,78 @@ const version = contract.ToolVersion // 单一版本源（specs/agent-protocol.m
 // entryFile 固定入口文件名：与 Go「每目录一个 main」的习惯一致.
 const entryFile = "main.lang-go"
 
+// 仅信任显式配置的工具目录，不从当前项目自动寻找可执行脚本。
+func runNative(mode string) int {
+	home := os.Getenv("LANG_GO_NATIVE_HOME")
+	if !filepath.IsAbs(home) {
+		fmt.Fprintln(os.Stderr, "请设置 LANG_GO_NATIVE_HOME 为 native 绝对路径")
+		return 1
+	}
+
+	driver, err := filepath.EvalSymlinks(filepath.Join(home, "driver.mjs"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+
+	self, err := os.Executable()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+
+	// 固定 Node 入口，mode 仅来自下方白名单；不启动 shell。
+	args := []string{"--", driver, "go", mode, self}
+	cmd := exec.Command("node", args...) // #nosec G204 -- trusted absolute tool home, fixed operation names
+
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		if cmd.ProcessState == nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+
+		return 1
+	}
+
+	return 0
+}
+
+const bootstrap = "bootstrap"
+
+func nativeMode(args []string) (string, int) {
+	switch args[0] {
+	case bootstrap:
+		return bootstrap, 1
+	case "check":
+		if hasFlag(args[1:], "--contracts") {
+			return "contracts", 2
+		}
+	case "build":
+		if len(args) >= 2 {
+			switch args[1] {
+			case "native":
+				return "native", 2
+			case "llvm":
+				return "llvm", 2
+			}
+		}
+	}
+
+	return "", 0
+}
+
 func cliMain() int {
 	args := os.Args[1:]
 	if len(args) == 0 {
 		return repl()
+	}
+
+	if mode, count := nativeMode(args); mode != "" {
+		if len(args) != count {
+			return 2
+		}
+
+		return runNative(mode)
 	}
 
 	switch args[0] {
@@ -131,6 +200,7 @@ func usage() {
                      全管线验证（parse→…→四路差分一致）+ conformance 套件同为 runner contract 入口
   lang-go fmt        就地格式化当前目录 .lang-go
   lang-go build      语义检查后写 out/main.go（build js 写 out/main.mjs）
+  lang-go bootstrap | build llvm | build native | check --contracts
   lang-go build wasm [--no-opt]
                      检查纯函数与除数，直接写 out/main.wasm（--no-opt 关闭优化）
   lang-go bind       生成 extern "go" 声明草案（bind.d/）

@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json as _json
 import os
+import subprocess
 import sys
 
 from .. import SCHEMA_VERSION, TOOL_VERSION
@@ -68,6 +69,7 @@ def usage() -> None:
   lang-go-py verify [--json]
                         全管线验证（parse→…→多路差分一致）+ conformance 套件同为 runner contract 入口
   lang-go-py fmt        就地格式化当前目录 .lang-go
+  lang-go-py bootstrap | build llvm | build native | check --contracts
   lang-go-py build [go|js|wasm]   写入 out/main.go、out/main.mjs 或 out/main.wasm
   lang-go-py bind       生成 extern "go" 声明草案（bind.d/）
   lang-go-py conformance [root]   跑跨实现 conformance 套件（默认仓库顶层 conformance/）
@@ -83,6 +85,28 @@ def main() -> int:
     if not args:
         return repl()
     cmd = args[0]
+    mode = None
+    if cmd == "bootstrap":
+        mode = "bootstrap"
+    elif cmd == "check" and "--contracts" in args:
+        mode = "contracts"
+    elif cmd == "build" and len(args) >= 2 and args[1] in ("llvm", "native"):
+        mode = args[1]
+    if mode:
+        if len(args) != (1 if mode == "bootstrap" else 2):
+            return 2
+        home = os.getenv("LANG_GO_NATIVE_HOME", "")
+        if not os.path.isabs(home):
+            print("请设置 LANG_GO_NATIVE_HOME 为 native 绝对路径", file=sys.stderr)
+            return 1
+        try:
+            return subprocess.run([
+                "node", os.path.join(home, "driver.mjs"), "python", mode, sys.executable,
+                "-c", "from lang_py.cli.main import main; raise SystemExit(main())",
+            ], check=False).returncode
+        except OSError as exc:
+            print(exc, file=sys.stderr)
+            return 1
     if cmd == "run":
         return run_file()
     if cmd == "test":

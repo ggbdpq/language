@@ -27,6 +27,7 @@ public static class CliApp
           test [目录]              运行 *_test.lang-go 里的 test* 函数
           check [目录] [--json]    语义检查（有诊断退出码 1）
           fmt [目录]               就地规范化 .lang-go（不递归）
+          bootstrap | build llvm | build native | check --contracts
           build [go|js|wasm] [目录] 降形 + 生成产物到 out/
           verify [目录] [--json]   九段全管线验证
           inspect                  symbols|refs|type|effects|callers|callees|impact [目录] [--json]
@@ -39,6 +40,41 @@ public static class CliApp
     /// 未知命令/无参 → usage 到 stderr + 2。</summary>
     public static int CliMain(IReadOnlyList<string> args)
     {
+        string? mode = args switch
+        {
+            ["bootstrap", ..] => "bootstrap",
+            ["check", ..] when args.Contains("--contracts") => "contracts",
+            ["build", "llvm" or "native", ..] => args[1],
+            _ => null,
+        };
+        if (mode != null)
+        {
+            if (args.Count != (mode == "bootstrap" ? 1 : 2)) return 2;
+            var home = Environment.GetEnvironmentVariable("LANG_GO_NATIVE_HOME");
+            if (home == null || !Path.IsPathFullyQualified(home))
+            {
+                Console.Error.WriteLine("请设置 LANG_GO_NATIVE_HOME 为 native 绝对路径");
+                return 1;
+            }
+            var info = new System.Diagnostics.ProcessStartInfo("node") { UseShellExecute = false };
+            info.ArgumentList.Add(Path.Combine(home, "driver.mjs"));
+            info.ArgumentList.Add("csharp");
+            info.ArgumentList.Add(mode);
+            info.ArgumentList.Add("dotnet");
+            info.ArgumentList.Add(typeof(CliApp).Assembly.Location);
+            try
+            {
+                using var process = System.Diagnostics.Process.Start(info);
+                if (process == null) return 1;
+                process.WaitForExit();
+                return process.ExitCode;
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                Console.Error.WriteLine(ex.Message);
+                return 1;
+            }
+        }
         switch (args.Count > 0 ? args[0] : null)
         {
             case "version" or "--version" or "-V":

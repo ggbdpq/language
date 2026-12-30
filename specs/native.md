@@ -1,0 +1,65 @@
+# LLVM 原生核心与静态契约
+
+这是一个可选目标。五套 CLI 各用自己的 JS 后端引导同一个 [lang-go 编译器核心](../native/compiler.lang-go)。五个种子独立引导，扩展语法共用仓库内 Python 前端，并非五套独立 LLVM 后端。解释器、Go/JS/Wasm、Agent 接口和原四路 verify 不改默认行为。
+
+## 从源码构建
+
+在可信仓库根目录运行。需要 64 位宿主、Node 24、Python 3.13+（默认 python3，可设置 LANG_GO_PYTHON）、C++17 标准库和支持不透明指针的 Clang/Clang++（本机为 Apple Clang 17）。不要把工具目录指向待编译的陌生项目。
+
+```sh
+export LANG_GO_NATIVE_HOME="$PWD/native"
+mkdir -p native/out
+export LANG_GO="$PWD/native/out/lang-go"
+go build -C impls/go -o "$LANG_GO" ./cmd/lang-go
+"$LANG_GO" bootstrap
+cd native/example
+"$LANG_GO" check --contracts
+"$LANG_GO" build llvm
+"$LANG_GO" build native
+./out/main
+```
+
+最后一行输出 `42 1 0`。生成的 `out/main.ll` 是 LLVM IR，`out/main` 是本机可执行文件。另四套 CLI 使用相同动词。在程序目录执行，目录即包；按现有装载规则展开 import，排除 *_test.lang-go。两条生成路径均由本套已引导的 compiler 发射 LLVM，不通过 Go 或 JS 转译用户程序。Node 负责调度进程和发布产物。构建失败应看退出码，不能把旧文件当成本次结果。
+
+## 如何确认能编译自己
+
+1. 用当前宿主的 build js 编译核心和仅负责输入的 main。该 main 把编译器源码按字符传给 translate，产生 stage0.ll。
+2. Clang 将 stage0.ll 与 [运行时](../native/runtime.c) 链接。新的原生编译器从 stdin 读同一源码，产生 stage1.ll。再链接 stage1.ll 并重复，产生 stage2.ll。
+3. 三份 IR 必须非空、逐字节相同才发布到 native/out/宿主名。比较的是 IR，不是链接后的二进制。修改编译器、适配器、运行时或驱动后必须重做 bootstrap。每个种子同时预编译 runtime.o 和 values.o，避免每个用例重编运行时。
+4. [验收脚本](../native/verify.py) 还把新函数追加到源码输入，检查产物随之变化。五套均需通过自己的自举、正例执行、反例拒绝、出错不覆盖旧文件、运行期除零测试，再逐套核对编译器和用户程序 IR。
+
+C 运行时提供标量输入输出、边界检查、字符串、数组和按进程回收的内存区。不要用它做长驻服务的内存管理。自举范围不包括宿主 CLI、Python 前端和降级适配器、C/C++ 运行时、旧后端及 Agent 工具。
+
+## 原生目标的语言范围
+
+- 标量快路径：单文件 main.lang-go 先由自举核心直接分析。保留递归、管道、条件、短路、分支和循环，64 位 int、bool、ASCII 字符串及显式类型一维数组，链接 runtime.o。
+- 扩展路径：多文件或标量前端给出语言诊断时，由仓库的 load_analyze 装载、解析、解析名字、检查类型并产生 Core IR。[适配器](../native/lower.py)将分支、循环、匹配、? 提前返回和提升后的闭包降为标量函数；同一个原生核心将其翻译为 LLVM。声明运行时原语的内部模式仅用于适配器输出，不支持用户 FFI。自举、进程或链接失败不会触发其他后端。最终二进制不需要 Python、Node 或语言解释器。
+- [扩展运行时](../native/values.cpp)：浮点、Unicode 码点、数组、插入序 map、结构体及方法、枚举、Option/Result、擦除泛型、引用捕获、JSON、同步 Task 与 1024 槽 FIFO channel。装箱值按进程回收，不适合长驻或大量分配的循环；不是并行调度、泛型单态化或完整内存管理。普通标量路径不链接该运行时。
+- 契约语法仍限原标量子集，标准前端不支持 requires/ensures。超出范围的组合会拒绝，不删除契约重试。模块装载沿用仓库现有规则。
+- 契约由原生核心解析并静态裁决。使用 `check --contracts`、`build llvm` 或 `build native`；常规 check、fmt、verify、inspect 和重构没有扩展到含契约语法的文件。诊断是源码行号加文本，不是原 Agent JSON 协议。
+
+## 契约的证明边界
+
+```lang-go
+fn divide(x: int, d: int): int requires d > 0 {
+    return x / d
+}
+fn positive(x: int): int requires x >= 1 ensures result > 0 {
+    return x
+}
+```
+
+完整例子见 [main.lang-go](../native/example/main.lang-go)。把 positive(2) 改成 positive(0) 时，三条命令都会拒绝；把 positive 的返回值改成 -5，后置条件也会被拒绝。
+
+- 前置条件在每个直接调用点证明。被调用函数入口采用其前置条件。后置条件在每条返回路径证明，调用成功后才能作为已知关系使用。对外链接 IR 时，外部调用者须满足前置条件。
+- 子句由整数形参、整数常量、后置条件的 result 与六种比较组成，逗号表示合取。比较图记录严格和非严格顺序、相等与直接不等。按值身份传播关系，而非按变量名；重新赋值、分支合流与循环对可变绑定保守处理。证明不出时拒绝契约。不把有溢出风险的算术当作单调运算。
+- 普通整数除法、取余不能证明除数非零时保留运行时检查。证明非零时可去掉该检查。数组下标仍由运行时检查。不是完整 Octagon DBM，不证明任意线性算术、不检查效果能力、不声称完整形式化健全性。
+
+## 复测
+
+沿用 [购物车构建工具](../benchmarks/cart/wasm/README.md) 中五套 CLI 的构建步骤。在仓库根目录设置 LANG_GO 和 LANG_RS 为构建好的可执行文件绝对路径，依次执行 `python3 native/verify.py` 和 `python3 native/conformance.py`。后者仅复制源码到独立临时目录，不把 manifest 带入编译器。按清单跑全套，每个宿主当前 152 项，工具缺失、跳过、不一致都不能算通过。
+
+- 121 个 run：执行 build llvm、build native 和产物，核对退出码、stdout、stderr，逐输入比对五套 LLVM IR 的 SHA-256。
+- 31 个 check：各宿主独立执行 check --json，以多重集核对 code、ruleId、severity、primarySpan.start.line。省略的期望 ruleId 从规则目录补齐；显式 null 表示无锚（行 0），缺字段不等价。另要求 build llvm、build native 均退出 1，完整报告诊断码和行号，不发布产物、不执行错误程序。诊断只计一次，不把负例算作成功运行。
+
+新测试不依赖 Wasmtime 或浏览器。独立性能对照用 [native.mjs](../benchmarks/checkout/native.mjs)，另需 ICHOR 和 ICHOR_SRC 分别指向 Ichor 编译器和对应源码目录。执行 `node benchmarks/checkout/native.mjs`，三者都使用同一生成循环，校验和不一致时立即退出。

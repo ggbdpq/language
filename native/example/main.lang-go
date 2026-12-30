@@ -1,0 +1,25 @@
+fn divide(x: int, d: int): int requires d > 0 {
+    return x / d
+}
+
+fn positive(x: int): int requires x >= 1 ensures result > 0 {
+    return x
+}
+
+fn before(i: int, n: int): int requires i < n ensures result < n {
+    return i
+}
+
+fn between(a: int, b: int, c: int): int requires a < b, b <= c {
+    return before(a, c)
+}
+
+fn guarded(x: int, d: int): int {
+    if d <= 0 { return 0 }
+    return divide(x, d)
+}
+
+fn main() {
+    let d = positive(2)
+    println(divide(84, d), between(1, 2, 2), guarded(84, 0))
+}

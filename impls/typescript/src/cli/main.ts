@@ -5,6 +5,7 @@
 
 import { compileWasm } from "../backends/wasm.js";
 import * as fs from "node:fs";
+import { spawnSync } from "node:child_process";
 import * as path from "node:path";
 import * as readline from "node:readline";
 import { Interp } from "../interp/interp.js";
@@ -54,6 +55,7 @@ function usage(): void {
   lang-go-ts verify [--json]
                         全管线验证（parse→…→四路差分一致）
   lang-go-ts fmt        就地格式化当前目录 .lang-go
+  lang-go-ts bootstrap | build llvm | build native | check --contracts
   lang-go-ts build [go|js|wasm]   写入 out/main.go、out/main.mjs 或 out/main.wasm
   lang-go-ts bind       生成 extern "go" 声明草案（bind.d/）
   lang-go-ts conformance [dir]
@@ -67,6 +69,21 @@ function usage(): void {
 async function main(): Promise<number> {
   const args = process.argv.slice(2);
   if (args.length === 0) return repl();
+  const mode = args[0] === "bootstrap" ? "bootstrap"
+    : args[0] === "check" && args.includes("--contracts") ? "contracts"
+    : args[0] === "build" && (args[1] === "native" || args[1] === "llvm") ? args[1] : "";
+  if (mode) {
+    if (args.length !== (mode === "bootstrap" ? 1 : 2)) return 2;
+    const home = process.env["LANG_GO_NATIVE_HOME"];
+    if (!home || !path.isAbsolute(home)) {
+      console.error("请设置 LANG_GO_NATIVE_HOME 为 native 绝对路径");
+      return 1;
+    }
+    const r = spawnSync(process.execPath, [path.join(home, "driver.mjs"), "typescript", mode,
+      process.execPath, process.argv[1]!], { stdio: "inherit" });
+    if (r.error) console.error(r.error.message);
+    return r.status ?? 1;
+  }
   switch (args[0]) {
     case "run":
       return runFile();

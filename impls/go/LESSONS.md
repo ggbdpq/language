@@ -6,6 +6,8 @@
 
 ## 活跃教训
 
+- 引导成功还要验证输入变化。只比较多阶段 IR 不能排除回放旧产物。native/verify.py 在编译器自身源码后追加函数，再核对新定义、正反例和五套宿主产物。Seen 1×（2026-12-30）。
+
 - 规则：→Go 产物里凡是 lang-go 允许不使用的绑定（局部 `let`、`for-in` 循环变量），都要紧跟一行 `_ = name`。为什么：Go 把未使用的局部当编译错误，解释器两路照常运行，四路验收只在编译这一路失败。证据：`internal/conformance/runner_test.go:TestForInUnusedLoopVariable`；旧代码 go build 报 `declared and not used: y`、`c`、`k`（数组、字符串、映射三种迭代各一）。在 `emitForIn` 的各迭代分支汇合后、生成循环体前，统一补一行 `_ = name`。Seen 1×（2026-10-10）。
 
 - 新增 Wasm 复合类型要同时验证函数签名和宿主调用。旧生成器在 `[Line]` 参数处直接失败。只检查生成成功又会漏掉错误地址与负数成功值混淆。见 `TestCompile/结构体切片与结果`、`benchmarks/cart/wasm/probe.mjs`。Seen 1×（2026-12-29）。

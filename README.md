@@ -62,6 +62,10 @@ fn main() {
 
 [多商品购物车结算](benchmarks/cart/README.md)展示三种语言如何遍历商品、按顺序叠加优惠券和处理缺货，附原生执行耗时与逐单复测方法。
 
+## LLVM 原生核心（实验性）
+
+五套 CLI 各自支持 `bootstrap`、`check --contracts`、`build llvm` 和 `build native`。先读[构建步骤、契约和支持范围](specs/native.md)。自举的是原生编译器核心，不是整个工具链。扩展语法复用 Python 前端的 Core IR；[原生一致性门禁](native/conformance.py)逐套实测 121 个运行用例和 31 个诊断用例，同时比对 LLVM IR、结构化诊断和两条构建路径的拒绝行为。
+
 ## 仓库结构
 
 | 目录 | 用途 |

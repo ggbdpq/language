@@ -4,7 +4,7 @@
 各提供一个可执行文件，遵守本文的统一接口。**输入一律为程序目录**（目录即包，
 入口 `main.lang-go`），不接收零散文件；路径面与安全边界同 v0.1 约定。
 
-跨实现验收标准：`conformance/` 套件（2026-10-04 本地清单为 16 类 151 case，数量以 `case.yaml` 清单为准）
+跨实现验收标准：`conformance/` 套件（本地清单为 16 类 152 case（121 run、31 check），数量以 `case.yaml` 清单为准）
 全绿 + 本文五动词行为一致。
 
 ## 五动词
@@ -16,6 +16,10 @@
 | `run <dir>` | stdout / stderr / exitCode | 与 conformance manifest 的 expect 逐字节可比；`fn main` 为入口 |
 | `inspect <dir> --json` | 契约 JSON | symbols/refs/type/dependencies/effects/graph 查询面 |
 | `verify <dir> [--json]` | 契约 JSON | parse → resolve → typecheck → hir → ir → effect → compile → execute → differential；失败输出失败阶段 + 已完成阶段 |
+
+## LLVM 构建扩展
+
+五套宿主的独立引导、原生构建、静态契约、全量 run/check 门禁与兼容边界见[原生核心](native.md)。不改变既有 verify 的四路判据。
 
 ## Wasm 构建扩展
 

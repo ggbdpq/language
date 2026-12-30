@@ -1,0 +1,991 @@
+// Native core: first index declarations, then check and lower each body.
+// The five seeds and the native stages compile this exact file.
+var tok: [string] = []
+var row: [int] = []
+var pos = 0
+var lineNo = 1
+var serial = 0
+var moduleIR: [string] = []
+var code: [string] = []
+var slots: [string] = []
+var names: [string] = []
+var kinds: [string] = []
+var mem: [string] = []
+var keys: [string] = []
+var writable: [bool] = []
+var scopes: [int] = []
+var globalCount = 0
+var depth = 0
+var funcs: [string] = []
+var returns: [string] = []
+var params: [string] = []
+var paramKinds: [string] = []
+var first: [int] = []
+var counts: [int] = []
+var bodies: [int] = []
+var ends: [int] = []
+var current = 0
+var looping: [string] = []
+var loopDepth = 0
+var tag: [string] = []
+var ir: [string] = []
+var key: [string] = []
+var leftKey: [string] = []
+var rightKey: [string] = []
+var cmpOp: [string] = []
+var relFns: [int] = []
+var post: [bool] = []
+var ca: [string] = []
+var cb: [string] = []
+var cops: [string] = []
+var edgesA: [string] = []
+var edgesB: [string] = []
+var edgesOp: [string] = []
+var edgeCount = 0
+
+fn ensure(ok: bool, msg: string) {
+    if !ok {
+        var n = lineNo
+        if pos < len(row) { n = row[pos] }
+        assert(false, "native line " + str(n) + ": " + msg)
+    }
+}
+fn fresh(): string {
+    serial = serial + 1
+    return str(serial)
+}
+fn digit(c: string): bool {
+    return c >= "0" && c <= "9"
+}
+fn ident(c: string): bool {
+    return c == "_" || (c >= "a" && c <= "z") || (c >= "A" && c <= "Z")
+}
+fn relation(op: string): bool {
+    return op == "==" || op == "!=" || op == "<=" || op == ">=" || op == "<" || op == ">"
+}
+fn scan(src: [string]) {
+    let n = len(src)
+    push(src, "")
+    var i = 0
+    while i < n {
+        let c = src[i]
+        i = i + 1
+        if c == "\n" {
+            lineNo = lineNo + 1
+            continue
+        }
+        if c == " " || c == "\t" || c == "\r" { continue }
+        if c == "/" && src[i] == "/" {
+            while i < n && src[i] != "\n" { i = i + 1 }
+            continue
+        }
+        var word = c
+        if ident(c) || digit(c) {
+            while i < n && (digit(src[i]) || (ident(c) && ident(src[i]))) {
+                word = word + src[i]
+                i = i + 1
+            }
+        } else {
+            if c == "\"" {
+                while i < n && src[i] != "\"" {
+                    var b = src[i]
+                    i = i + 1
+                    ensure(b != "\n" && b != "\r", "newline in literal")
+                    if b == "\\" {
+                        let e = src[i]
+                        ensure(e == "n" || e == "t" || e == "r" || e == "\"" || e == "\\", "bad escape")
+                        b = e
+                        if e == "n" { b = "\n" }
+                        if e == "t" { b = "\t" }
+                        if e == "r" { b = "\r" }
+                        i = i + 1
+                    }
+                    ensure(b <= "~", "non-ASCII string outside native core")
+                    word = word + b
+                }
+                ensure(i < n, "unterminated string")
+                i = i + 1
+            } else {
+                let both = c + src[i]
+                if (len(both) == 2 && relation(both)) || both == "|>" || both == ".." || both == "&&" || both == "||" || both == "=>" || both == "+=" || both == "-=" || both == "*=" || both == "/=" || both == ">>" || both == "<<" {
+                    word = both
+                    i = i + 1
+                }
+            }
+        }
+        push(tok, word)
+        push(row, lineNo)
+    }
+    push(tok, "")
+    push(row, lineNo)
+}
+fn at(): string { return tok[pos] }
+fn nextToken(): string {
+    let word = at()
+    ensure(word != "", "unexpected EOF")
+    pos = pos + 1
+    return word
+}
+fn eat(s: string): bool {
+    if at() != s { return false }
+    pos = pos + 1
+    return true
+}
+fn need(s: string) {
+    ensure(eat(s), "expected " + s)
+}
+fn nameToken(): string {
+    let s = nextToken()
+    ensure(ident(s[0]) && s != "_", "expected identifier")
+    return s
+}
+fn parseType(): string {
+    let arr = eat("[")
+    let s = nameToken()
+    ensure(s == "bool" || s == "int" || s == "string", "unsupported type: " + s)
+    if arr {
+        need("]")
+        return "[" + s + "]"
+    }
+    return s
+}
+fn findFn(s: string): int {
+    var i = 0
+    while i < len(funcs) {
+        if funcs[i] == s { return i }
+        i = i + 1
+    }
+    return -1
+}
+fn lookup(s: string): int {
+    var i = len(names)
+    while i > 0 {
+        i = i - 1
+        if names[i] == s { return i }
+    }
+    return -1
+}
+fn put(s: string) { push(code, s) }
+fn register(ins: string): string {
+    let r = "%r" + fresh()
+    put(r + " = " + ins)
+    return r
+}
+fn cell(): string {
+    let r = "%v" + fresh()
+    push(slots, r + " = alloca i64")
+    return r
+}
+fn writeSlot(ptr: string, v: string) {
+    put("store i64 " + v + ", ptr " + ptr)
+}
+fn readSlot(ptr: string): string { return register("load i64, ptr " + ptr) }
+fn literal(s: string): string {
+    var i = 1
+    var body = ""
+    while i < len(s) {
+        var c = s[i]
+        if c == "\\" { c = "\\5C" }
+        if c == "\"" { c = "\\22" }
+        if c == "\n" { c = "\\0A" }
+        if c == "\t" { c = "\\09" }
+        if c == "\r" { c = "\\0D" }
+        body = body + c
+        i = i + 1
+    }
+    let r = "@s" + fresh()
+    push(moduleIR, r + " = private constant [" + str(len(s)) + " x i8] c\"" + body + "\\00\"")
+    return "ptrtoint (ptr " + r + " to i64)"
+}
+fn value(t: string, r: string): int {
+    push(tag, t)
+    push(ir, r)
+    push(key, r)
+    push(leftKey, "")
+    push(rightKey, "")
+    push(cmpOp, "")
+    return len(ir) - 1
+}
+fn typed(x: int, t: string) {
+    ensure(tag[x] == t, "expected " + t + ", got " + tag[x])
+}
+fn decimal(s: string): string {
+    ensure(digit(s[0]) && len(s) <= 19, "expected i64")
+    ensure(len(s) < 19 || s <= "9223372036854775807", "i64 overflow")
+    return str(int(s))
+}
+fn atomConst(s: string): int {
+    if s == "true" { return value("bool", "1") }
+    if s == "false" { return value("bool", "0") }
+    if s[0] == "\"" { return value("string", literal(s)) }
+    if s == "[" {
+        need("]")
+        return value("[]", register("call i64 @rt_new()"))
+    }
+    return value("int", decimal(s))
+}
+fn declareVar(s: string, t: string, mut: bool, v: int) {
+    let old = lookup(s)
+    ensure(old < 0 || scopes[old] != depth, "duplicate binding " + s)
+    var kind = t
+    if kind == "" { kind = tag[v] }
+    ensure(kind != "[]" && kind != "unit", "missing value type")
+    if tag[v] == "[]" { ensure(kind[0] == "[", "expected array") } else { typed(v, kind) }
+    var ptr = ""
+    if depth == 0 {
+        ptr = "@g" + fresh()
+        push(moduleIR, ptr + " = internal global i64 0")
+    } else { ptr = cell() }
+    push(names, s)
+    push(kinds, kind)
+    push(scopes, depth)
+    push(mem, ptr)
+    push(writable, mut)
+    push(keys, key[v])
+    writeSlot(ptr, ir[v])
+}
+fn loadVar(idx: int): int {
+    ensure(idx >= 0, "unknown variable")
+    let v = value(kinds[idx], readSlot(mem[idx]))
+    if idx >= globalCount || !writable[idx] { key[v] = keys[idx] }
+    return v
+}
+fn paramIndex(f: int, s: string): int {
+    var i = 0
+    while i < counts[f] {
+        if params[first[f] + i] == s { return i }
+        i = i + 1
+    }
+    return -1
+}
+fn contractTerm(f: int, after: bool): string {
+    if eat("-") { return str(-int(decimal(nextToken()))) }
+    let s = nextToken()
+    if digit(s[0]) { return decimal(s) }
+    if after && s == "result" {
+        ensure(returns[f] == "int", "result must be int")
+        return s
+    }
+    let i = paramIndex(f, s)
+    ensure(i >= 0 && paramKinds[first[f] + i] == "int", "expected integer parameter")
+    return s
+}
+fn signature(internal: bool) {
+    let f = len(funcs)
+    let s = nameToken()
+    ensure(findFn(s) < 0 && lookup(s) < 0, "duplicate " + s)
+    push(funcs, s)
+    push(first, len(params))
+    push(counts, 0)
+    need("(")
+    if !eat(")") {
+        while true {
+            let p = nameToken()
+            ensure(p != "result" && paramIndex(f, p) < 0, "bad parameter " + p)
+            push(params, p)
+            need(":")
+            push(paramKinds, parseType())
+            counts[f] = counts[f] + 1
+            if eat(")") { break }
+            need(",")
+        }
+    }
+    var t = "unit"
+    if eat(":") { t = parseType() }
+    push(returns, t)
+    // Only the trusted Core IR adapter may declare value-runtime primitives.
+    if internal {
+        var types = ""
+        var j = 0
+        while j < counts[f] {
+            if j > 0 { types = types + ", " }
+            types = types + "i64"
+            j += 1
+        }
+        ensure(t == "int", "invalid primitive")
+        push(moduleIR, "declare i64 @lg_" + s + "(" + types + ")")
+        push(bodies, -1)
+        push(ends, -1)
+        return
+    }
+    while at() == "requires" || at() == "ensures" {
+        let after = nextToken() == "ensures"
+        while true {
+            push(relFns, f)
+            push(post, after)
+            push(ca, contractTerm(f, after))
+            ensure(relation(at()), "expected relation")
+            push(cops, nextToken())
+            push(cb, contractTerm(f, after))
+            if !eat(",") { break }
+        }
+    }
+    push(bodies, pos)
+    if eat("=>") {
+        let n = row[pos]
+        while at() != "" && row[pos] == n { pos = pos + 1 }
+    } else {
+        need("{")
+        var level = 1
+        while level != 0 {
+            let term = nextToken()
+            if term == "{" { level = level + 1 }
+            if term == "}" { level = level - 1 }
+        }
+    }
+    push(ends, pos)
+}
+
+// Facts are about immutable value identities, never about variable spellings.
+// Only integer order is transitive; no assumption that i64 addition is monotone.
+fn number(s: string): bool { return digit(s[0]) || s[0] == "-" }
+fn recordEdge(a: string, op: string, b: string) {
+    if edgeCount == len(edgesA) {
+        push(edgesA, a)
+        push(edgesB, b)
+        push(edgesOp, op)
+    } else {
+        edgesA[edgeCount] = a
+        edgesB[edgeCount] = b
+        edgesOp[edgeCount] = op
+    }
+    edgeCount = edgeCount + 1
+}
+fn assume(a: string, op: string, b: string) {
+    if op == "==" {
+        recordEdge(a, "<=", b)
+        recordEdge(b, "<=", a)
+    }
+    if op == "<" || op == "<=" || op == "!=" { recordEdge(a, op, b) }
+    if op == ">" { recordEdge(b, "<", a) }
+    if op == ">=" { recordEdge(b, "<=", a) }
+}
+fn inverse(op: string): string {
+    if op == ">" { return "<=" }
+    if op == ">=" { return "<" }
+    if op == "<" { return ">=" }
+    if op == "<=" { return ">" }
+    if op == "==" { return "!=" }
+    return "=="
+}
+fn branchFact(v: int, yes: bool) {
+    if cmpOp[v] != "" {
+        var op = cmpOp[v]
+        if !yes { op = inverse(op) }
+        assume(leftKey[v], op, rightKey[v])
+    }
+}
+fn le(a: string, b: string): bool {
+    if a == b { return true }
+    return number(a) && number(b) && int(a) <= int(b)
+}
+fn ordered(a: string, b: string, strict: bool): bool {
+    let q: [string] = []
+    let lt: [bool] = []
+    push(q, a)
+    push(lt, false)
+    var i = 0
+    while i < len(q) {
+        let x = q[i]
+        if le(x, b) && (!strict || lt[i] || x != b) { return true }
+        var j = 0
+        while j < edgeCount {
+            if edgesOp[j] != "!=" && le(x, edgesA[j]) {
+                let y = edgesB[j]
+                let stronger = lt[i] || edgesOp[j] == "<" || x != edgesA[j]
+                var k = 0
+                while k < len(q) && (q[k] != y || lt[k] != stronger) { k = k + 1 }
+                if k == len(q) {
+                    push(q, y)
+                    push(lt, stronger)
+                }
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return false
+}
+fn proves(a: string, op: string, b: string): bool {
+    if op == "==" { return ordered(a, b, false) && ordered(b, a, false) }
+    if op == "!=" {
+        var j = 0
+        while j < edgeCount {
+            if edgesOp[j] == "!=" && ((edgesA[j] == a && edgesB[j] == b) || (edgesA[j] == b && edgesB[j] == a)) { return true }
+            j = j + 1
+        }
+        return ordered(a, b, true) || ordered(b, a, true)
+    }
+    if op == "<" || op == "<=" { return ordered(a, b, op == "<") }
+    return ordered(b, a, op == ">")
+}
+fn substitute(f: int, s: string, actual: [string], res: string): string {
+    if s == "result" { return res }
+    if number(s) { return s }
+    return actual[paramIndex(f, s)]
+}
+fn obligations(f: int, actual: [string], res: string, caller: bool) {
+    var i = 0
+    while i < len(relFns) {
+        if relFns[i] == f && post[i] == (res != "") {
+            let a = substitute(f, ca[i], actual, res)
+            let b = substitute(f, cb[i], actual, res)
+            if post[i] == caller { assume(a, cops[i], b) } else {
+                var what = "requires"
+                if post[i] { what = "ensures" }
+                ensure(proves(a, cops[i], b), what + " unproved: " + funcs[f] + " " + ca[i] + " " + cops[i] + " " + cb[i])
+            }
+        }
+        i = i + 1
+    }
+}
+fn formals(): [string] {
+    let a: [string] = []
+    var i = 0
+    while i < counts[current] {
+        push(a, "%p" + str(i))
+        i = i + 1
+    }
+    return a
+}
+fn precedence(op: string): int {
+    if op == "||" { return 1 }
+    if op == "&&" { return 2 }
+    if relation(op) { return 3 }
+    if op == "+" || op == "-" || op == "|" || op == "^" { return 4 }
+    if op == "*" || op == "/" || op == "%" || op == "&" || op == "<<" || op == ">>" { return 5 }
+    return 0
+}
+fn pred(op: string): string {
+    if op == "==" { return "eq" }
+    if op == "!=" { return "ne" }
+    if op == "<" { return "slt" }
+    if op == ">" { return "sgt" }
+    if op == "<=" { return "sle" }
+    return "sge"
+}
+fn instruction(op: string): string {
+    if op == "+" { return "add" }
+    if op == "-" { return "sub" }
+    if op == "*" { return "mul" }
+    if op == "&" { return "and" }
+    if op == "|" { return "or" }
+    if op == "^" { return "xor" }
+    if op == "<<" { return "shl" }
+    if op == ">>" { return "ashr" }
+    if op == "/" { return "sdiv" }
+    ensure(op == "%", "unknown binary op")
+    return "srem"
+}
+fn binary(a: int, op: string, b: int): int {
+    let t = tag[a]
+    typed(b, t)
+    var x = ir[a]
+    var y = ir[b]
+    if t == "string" {
+        if op == "+" { return value(t, register("call i64 @rt_cat(i64 " + x + ", i64 " + y + ")")) }
+        ensure(relation(op), "invalid string operator")
+        x = register("call i64 @rt_cmp(i64 " + x + ", i64 " + y + ")")
+        y = "0"
+    }
+    if relation(op) {
+        ensure(t == "string" || t == "int" || (t == "bool" && (op == "==" || op == "!=")), "not comparable")
+        let flag = register("icmp " + pred(op) + " i64 " + x + ", " + y)
+        let v = value("bool", register("zext i1 " + flag + " to i64"))
+        if t == "int" {
+            leftKey[v] = key[a]
+            rightKey[v] = key[b]
+            cmpOp[v] = op
+        }
+        return v
+    }
+    typed(a, "int")
+    if op == "/" || op == "%" {
+        if !proves(key[b], "!=", "0") { put("call void @rt_nonzero(i64 " + y + ")") }
+        // Widen before signed division: INT64_MIN / -1 wraps instead of poison.
+        let wideA = register("sext i64 " + x + " to i128")
+        let wideB = register("sext i64 " + y + " to i128")
+        let q = register(instruction(op) + " i128 " + wideA + ", " + wideB)
+        return value(t, register("trunc i128 " + q + " to i64"))
+    }
+    if op == "<<" || op == ">>" {
+        ensure(number(key[b]) && int(key[b]) >= 0 && int(key[b]) < 64, "shift needs literal 0..63")
+    }
+    return value(t, register(instruction(op) + " i64 " + x + ", " + y))
+}
+fn element(t: string): string {
+    if t == "[string]" { return "string" }
+    if t == "[int]" { return "int" }
+    ensure(t == "[bool]", "expected array")
+    return "bool"
+}
+fn builtin(s: string, args: [int]): int {
+    let n = len(args)
+    if s == "println" || s == "print" {
+        var i = 0
+        while i < n {
+            let v = args[i]
+            let ty = tag[v]
+            ensure(ty == "string" || ty == "int" || ty == "bool", "print scalar only")
+            if i > 0 { put("call void @rt_char(i64 32)") }
+            put("call void @rt_print_" + ty + "(i64 " + ir[v] + ")")
+            i = i + 1
+        }
+        if s == "println" { put("call void @rt_char(i64 10)") }
+        return value("unit", "0")
+    }
+    ensure(n > 0, "missing argument " + s)
+    let a = args[0]
+    let x = ir[a]
+    let t = tag[a]
+    if s == "push" {
+        ensure(n == 2, "push arity")
+        typed(args[1], element(t))
+        put("call void @rt_push(i64 " + x + ", i64 " + ir[args[1]] + ")")
+        return value("unit", "0")
+    }
+    if s == "assert" {
+        typed(a, "bool")
+        ensure(n == 2, "assert requires message")
+        typed(args[1], "string")
+        put("call void @rt_assert(i64 " + x + ", i64 " + ir[args[1]] + ")")
+        return value("unit", "0")
+    }
+    ensure(n == 1, "arity " + s)
+    if s == "len" {
+        if t == "string" { return value("int", register("call i64 @rt_len(i64 " + x + ")")) }
+        ensure(t[0] == "[", "expected array or string")
+        return value("int", register("call i64 @rt_size(i64 " + x + ")"))
+    }
+    if s == "int" {
+        typed(a, "string")
+        return value("int", register("call i64 @rt_int(i64 " + x + ")"))
+    }
+    ensure(s == "str", "unknown function " + s)
+    typed(a, "int")
+    return value("string", register("call i64 @rt_str(i64 " + x + ")"))
+}
+fn callFn(s: string): int {
+    let args: [int] = []
+    return invoke(s, args, true)
+}
+fn invoke(s: string, args: [int], paren: bool): int {
+    if paren && !eat(")") {
+        while true {
+            push(args, expr(1))
+            if eat(")") { break }
+            need(",")
+        }
+    }
+    let f = findFn(s)
+    ensure(lookup(s) < 0, "not callable " + s)
+    if f < 0 { return builtin(s, args) }
+    ensure(counts[f] == len(args), "arity " + s)
+    let actual: [string] = []
+    var list = ""
+    var i = 0
+    while i < len(args) {
+        typed(args[i], paramKinds[first[f] + i])
+        push(actual, key[args[i]])
+        if i > 0 { list = list + ", " }
+        list = list + "i64 " + ir[args[i]]
+        i = i + 1
+    }
+    obligations(f, actual, "", true)
+    let r = register("call i64 @lg_" + s + "(" + list + ")")
+    obligations(f, actual, r, true)
+    return value(returns[f], r)
+}
+fn jump(label: string) { put("br label %" + label) }
+fn branch(v: int, yes: string, no: string) {
+    typed(v, "bool")
+    let cond = register("icmp ne i64 " + ir[v] + ", 0")
+    put("br i1 " + cond + ", label %" + yes + ", label %" + no)
+}
+fn conditional(): int {
+    let id = fresh()
+    let dst = cell()
+    let test = expr(1)
+    let saved = edgeCount
+    branch(test, "yes" + id, "no" + id)
+    put("yes" + id + ":")
+    need("{")
+    branchFact(test, true)
+    let a = expr(1)
+    ensure(tag[a] != "unit", "missing value")
+    writeSlot(dst, ir[a])
+    jump("end" + id)
+    need("}")
+    need("else")
+    need("{")
+    put("no" + id + ":")
+    edgeCount = saved
+    branchFact(test, false)
+    let b = expr(1)
+    typed(b, tag[a])
+    writeSlot(dst, ir[b])
+    jump("end" + id)
+    need("}")
+    edgeCount = saved
+    put("end" + id + ":")
+    return value(tag[a], readSlot(dst))
+}
+fn prefix(): int {
+    let s = nextToken()
+    if s == "(" {
+        let v = expr(1)
+        need(")")
+        return v
+    }
+    if s == "if" { return conditional() }
+    if s == "!" {
+        let v = prefix()
+        typed(v, "bool")
+        return value("bool", register("xor i64 " + ir[v] + ", 1"))
+    }
+    if s == "-" {
+        let v = prefix()
+        typed(v, "int")
+        let r = value("int", register("sub i64 0, " + ir[v]))
+        if number(key[v]) { key[r] = str(-int(key[v])) }
+        return r
+    }
+    if !ident(s[0]) || s == "true" || s == "false" { return atomConst(s) }
+    if eat("(") { return callFn(s) }
+    let v = loadVar(lookup(s))
+    if !eat("[") { return v }
+    let idx = expr(1)
+    typed(idx, "int")
+    need("]")
+    let args = "(i64 " + ir[v] + ", i64 " + ir[idx] + ")"
+    if tag[v] == "string" { return value("string", register("call i64 @rt_char_at" + args)) }
+    return value(element(tag[v]), register("call i64 @rt_get" + args))
+}
+fn expr(minPrec: int): int {
+    var a = prefix()
+    while precedence(at()) >= minPrec && row[pos] == row[pos - 1] {
+        let op = nextToken()
+        if op == "&&" || op == "||" {
+            let saved = edgeCount
+            let dst = cell()
+            let id = fresh()
+            writeSlot(dst, ir[a])
+            if op == "&&" { branch(a, "rhs" + id, "end" + id) } else { branch(a, "end" + id, "rhs" + id) }
+            put("rhs" + id + ":")
+            branchFact(a, op == "&&")
+            let b = expr(precedence(op) + 1)
+            typed(b, "bool")
+            writeSlot(dst, ir[b])
+            jump("end" + id)
+            put("end" + id + ":")
+            edgeCount = saved
+            a = value("bool", readSlot(dst))
+        } else {
+            let b = expr(precedence(op) + 1)
+            a = binary(a, op, b)
+        }
+    }
+    while minPrec == 1 && at() == "|>" && row[pos] == row[pos - 1] {
+        need("|>")
+        let target = nameToken()
+        let args: [int] = []
+        push(args, a)
+        a = invoke(target, args, eat("("))
+    }
+    return a
+}
+
+// Invalidate mutable locals at a join. Facts referring to an old SSA value
+// can still justify operations on immutable copies of that value.
+fn forget(limit: int) {
+    var i = globalCount
+    while i < limit {
+        if writable[i] { keys[i] = "join" + fresh() }
+        i = i + 1
+    }
+}
+fn selection(): bool {
+    let cond = expr(1)
+    let id = fresh()
+    let mark = edgeCount
+    let limit = len(names)
+    let before: [string] = []
+    var i = globalCount
+    while i < limit {
+        push(before, keys[i])
+        i = i + 1
+    }
+    branch(cond, "then" + id, "else" + id)
+    put("then" + id + ":")
+    branchFact(cond, true)
+    let exits = block()
+    if !exits { jump("join" + id) }
+    edgeCount = mark
+    i = globalCount
+    while i < limit {
+        keys[i] = before[i - globalCount]
+        i = i + 1
+    }
+    put("else" + id + ":")
+    branchFact(cond, false)
+    var other = false
+    if eat("else") {
+        if eat("if") { other = selection() } else { other = block() }
+    }
+    if !other { jump("join" + id) }
+    if !exits {
+        edgeCount = mark
+        forget(limit)
+        if other { branchFact(cond, true) }
+    }
+    if exits && other { return true }
+    put("join" + id + ":")
+    return false
+}
+fn repeatLoop() {
+    let id = fresh()
+    let mark = edgeCount
+    let limit = len(names)
+    forget(limit)
+    jump("test" + id)
+    put("test" + id + ":")
+    let test = expr(1)
+    branch(test, "body" + id, "done" + id)
+    put("body" + id + ":")
+    branchFact(test, true)
+    if loopDepth == len(looping) { push(looping, id) } else { looping[loopDepth] = id }
+    loopDepth = loopDepth + 1
+    if !block() { jump("test" + id) }
+    loopDepth = loopDepth - 1
+    put("done" + id + ":")
+    edgeCount = mark
+    forget(limit)
+}
+// Evaluate both endpoints exactly once. i < hi also proves that i + 1 fits.
+fn rangeLoop() {
+    let name = nextToken()
+    ensure(ident(name[0]), "expected loop variable")
+    need("in")
+    let lo = expr(1)
+    need("..")
+    let hi = expr(1)
+    typed(lo, "int")
+    typed(hi, "int")
+    let id = fresh()
+    let mark = edgeCount
+    let limit = len(names)
+    forget(limit)
+    depth = depth + 1
+    declareVar(name, "int", false, lo)
+    keys[limit] = "iter" + id
+    jump("head" + id)
+    put("head" + id + ":")
+    let item = loadVar(limit)
+    let cond = binary(item, "<", hi)
+    branch(cond, "body" + id, "done" + id)
+    put("body" + id + ":")
+    assume(key[lo], "<=", key[item])
+    branchFact(cond, true)
+    if loopDepth == len(looping) { push(looping, id) } else { looping[loopDepth] = id }
+    loopDepth = loopDepth + 1
+    if !block() { jump("test" + id) }
+    loopDepth = loopDepth - 1
+    put("test" + id + ":")
+    writeSlot(mem[limit], register("add i64 " + readSlot(mem[limit]) + ", 1"))
+    jump("head" + id)
+    put("done" + id + ":")
+    names[limit] = ""
+    depth = depth - 1
+    edgeCount = mark
+    forget(limit)
+}
+fn finish(v: int) {
+    typed(v, returns[current])
+    obligations(current, formals(), key[v], false)
+    put("ret i64 " + ir[v])
+}
+fn stmt(): bool {
+    if eat("if") { return selection() }
+    if eat("for") {
+        rangeLoop()
+        return false
+    }
+    if eat("while") {
+        repeatLoop()
+        return false
+    }
+    if at() == "break" || at() == "continue" {
+        ensure(loopDepth > 0, "outside loop")
+        let id = looping[loopDepth - 1]
+        if nextToken() == "break" { jump("done" + id) } else { jump("test" + id) }
+        return true
+    }
+    if eat("return") {
+        if at() == "}" || row[pos] != row[pos - 1] { finish(value("unit", "0")) } else { finish(expr(1)) }
+        return true
+    }
+    if at() == "let" || at() == "var" {
+        let mut = nextToken() == "var"
+        let s = nameToken()
+        var t = ""
+        if eat(":") { t = parseType() }
+        need("=")
+        declareVar(s, t, mut, expr(1))
+        return false
+    }
+    let initial = at()
+    if !ident(initial[0]) || tok[pos + 1] == "(" || tok[pos + 1] == "|>" {
+        expr(1)
+        return false
+    }
+    let s = nameToken()
+    let idx = lookup(s)
+    ensure(idx >= 0, "unknown name " + s)
+    if eat("[") {
+        let a = loadVar(idx)
+        let index = expr(1)
+        typed(index, "int")
+        need("]")
+        need("=")
+        let rhs = expr(1)
+        typed(rhs, element(kinds[idx]))
+        put("call void @rt_set(i64 " + ir[a] + ", i64 " + ir[index] + ", i64 " + ir[rhs] + ")")
+        return false
+    }
+    ensure(writable[idx], "immutable " + s)
+    let op = nextToken()
+    var v = 0
+    if op == "=" { v = expr(1) } else {
+        ensure(op == "+=" || op == "-=" || op == "*=" || op == "/=", "expected assignment")
+        let old = loadVar(idx)
+        v = binary(old, op[0], expr(1))
+    }
+    if tag[v] == "[]" {
+        let ty = kinds[idx]
+        ensure(ty[0] == "[", "expected array")
+    } else { typed(v, kinds[idx]) }
+    keys[idx] = key[v]
+    writeSlot(mem[idx], ir[v])
+    return false
+}
+fn block(): bool {
+    need("{")
+    let start = len(names)
+    depth = depth + 1
+    var done = false
+    while !eat("}") {
+        ensure(!done, "unreachable statement")
+        done = stmt()
+        ensure(at() == "}" || row[pos] != row[pos - 1], "expected newline")
+    }
+    var i = start
+    while i < len(names) {
+        names[i] = ""
+        i = i + 1
+    }
+    depth = depth - 1
+    return done
+}
+fn appendLines(lines: [string]) {
+    var i = 0
+    while i < len(lines) {
+        push(moduleIR, lines[i])
+        i = i + 1
+    }
+}
+fn flush(header: string) {
+    push(moduleIR, header + " {")
+    appendLines(slots)
+    appendLines(code)
+    push(moduleIR, "}")
+    slots = []
+    code = []
+}
+fn lower(f: int) {
+    current = f
+    edgeCount = 0
+    pos = bodies[f]
+    let start = len(names)
+    depth = 1
+    var list = ""
+    let args = formals()
+    var i = 0
+    while i < counts[f] {
+        if i > 0 { list = list + ", " }
+        list = list + "i64 " + args[i]
+        let p = first[f] + i
+        declareVar(params[p], paramKinds[p], false, value(paramKinds[p], args[i]))
+        i = i + 1
+    }
+    obligations(f, args, "", false)
+    depth = 0
+    if eat("=>") { finish(expr(1)) } else {
+        if !block() { finish(value("unit", "0")) }
+    }
+    ensure(pos == ends[f], "unexpected token after function")
+    flush("define i64 @lg_" + funcs[f] + "(" + list + ")")
+    i = start
+    while i < len(names) {
+        names[i] = ""
+        i = i + 1
+    }
+}
+fn runtimeDecls() {
+    push(moduleIR, "declare i64 @rt_new()")
+    push(moduleIR, "declare i64 @rt_get(i64, i64)")
+    push(moduleIR, "declare void @rt_set(i64, i64, i64)")
+    push(moduleIR, "declare void @rt_push(i64, i64)")
+    push(moduleIR, "declare i64 @rt_size(i64)")
+    push(moduleIR, "declare i64 @rt_len(i64)")
+    push(moduleIR, "declare i64 @rt_char_at(i64, i64)")
+    push(moduleIR, "declare i64 @rt_cmp(i64, i64)")
+    push(moduleIR, "declare i64 @rt_cat(i64, i64)")
+    push(moduleIR, "declare i64 @rt_str(i64)")
+    push(moduleIR, "declare i64 @rt_int(i64)")
+    push(moduleIR, "declare void @rt_nonzero(i64)")
+    push(moduleIR, "declare void @rt_assert(i64, i64)")
+    push(moduleIR, "declare void @rt_char(i64)")
+    push(moduleIR, "declare void @rt_print_int(i64)")
+    push(moduleIR, "declare void @rt_print_string(i64)")
+    push(moduleIR, "declare void @rt_print_bool(i64)")
+}
+fn translate(src: [string], lowered: bool) {
+    scan(src)
+    runtimeDecls()
+    while at() != "" {
+        let internal = lowered && eat("extern")
+        if internal { ensure(at() == "fn", "expected primitive") }
+        if eat("fn") { signature(internal) } else {
+            ensure(at() == "var" || at() == "let", "expected top-level declaration")
+            let mut = nextToken() == "var"
+            let s = nameToken()
+            ensure(findFn(s) < 0, "duplicate " + s)
+            var t = ""
+            if eat(":") { t = parseType() }
+            need("=")
+            declareVar(s, t, mut, atomConst(nextToken()))
+        }
+    }
+    ensure(len(funcs) > 0, "missing functions")
+    globalCount = len(names)
+    put("ret void")
+    flush("define void @rt_init()")
+    var f = 0
+    while f < len(funcs) {
+        if funcs[f] == "main" {
+            ensure(counts[f] == 0 && returns[f] == "unit", "main must be fn main()")
+            var j = 0
+            while j < len(relFns) {
+                ensure(relFns[j] != f || post[j], "main has no caller to prove requires")
+                j = j + 1
+            }
+        }
+        if bodies[f] >= 0 { lower(f) }
+        f = f + 1
+    }
+    var i = 0
+    while i < len(moduleIR) {
+        println(moduleIR[i])
+        i = i + 1
+    }
+}
