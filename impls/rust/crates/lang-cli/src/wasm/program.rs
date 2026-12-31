@@ -2,7 +2,7 @@
 use super::*;
 use lang_core::SymbolId;
 use lang_hir::{HirAssign, HirLit, HirMatchArm, HirParam};
-const ABI: &str = "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot 2project";
+const ABI: &str = "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot 2project 2host 2spawn 1pending 0resume";
 
 struct Program<'a> {
     a: &'a Analysis,
@@ -220,7 +220,7 @@ impl Program<'_> {
                 self.key(name);
                 self.rt("get")
             }
-            E::FnLit { params, body, .. } => self.function(None, params, body)?,
+            E::FnLit { params, body, .. } => self.function(None, params, body, None)?,
             E::Ctor { ctor_sym, args, .. } => {
                 self.sym(*ctor_sym)?;
                 self.call_args("variant", None, args)?
@@ -231,7 +231,21 @@ impl Program<'_> {
                 ..
             } => {
                 self.key(k);
-                self.call_args("builtin", None, args)?
+                if k == "recv" {
+                    self.expr(&args[0])?;
+                    let ch = self.save();
+                    self.emit(&[3, 64]);
+                    self.get(ch);
+                    self.rt("pending");
+                    self.emit(&[4, 64]);
+                    self.rt("resume");
+                    self.invoke();
+                    self.emit(&[26, 12, 1, 11, 11]);
+                    self.get(ch);
+                    self.rt("builtin1");
+                } else {
+                    self.call_args("builtin", None, args)?;
+                }
             }
             E::Call {
                 func, callee, args, ..
@@ -661,8 +675,8 @@ impl Program<'_> {
                 S::Spawn { func, args, .. } => {
                     self.sym(*func)?;
                     self.rt("get");
-                    self.call_args("enter", None, args)?;
-                    self.invoke()
+                    self.seq(args)?;
+                    self.rt("spawn")
                 }
                 S::FnStmt { func, .. } => self.declare(func)?,
             }
@@ -678,7 +692,13 @@ impl Program<'_> {
         b.extend([65, 0, 11]);
         self.bodies.push(b)
     }
-    fn function(&mut self, recv: Option<&HirParam>, params: &[HirParam], body: &[S]) -> Res<()> {
+    fn function(
+        &mut self,
+        recv: Option<&HirParam>,
+        params: &[HirParam],
+        body: &[S],
+        host: Option<String>,
+    ) -> Res<()> {
         let outer = std::mem::take(&mut self.code);
         let saved = std::mem::take(&mut self.locals);
         for (i, p) in recv.into_iter().chain(params).enumerate() {
@@ -687,7 +707,14 @@ impl Program<'_> {
             self.rt("param");
             self.code.push(26)
         }
-        self.block(body, 0)?;
+        if let Some(key) = host {
+            self.key(&key);
+            self.num(params.len());
+            self.rt("host");
+            self.code.push(15);
+        } else {
+            self.block(body, 0)?;
+        }
         self.finish();
         self.code = outer;
         self.locals = saved;
@@ -696,9 +723,6 @@ impl Program<'_> {
         Ok(())
     }
     fn declare(&mut self, f: &HirFn) -> Res<()> {
-        if f.is_extern {
-            return Err(format!("缺少 extern 能力 {}", f.name));
-        }
         if let Some(r) = &f.recv {
             let T::Struct(def) = self.a.types.data(r.type_id.ok_or("缺少接收者类型")?)
             else {
@@ -712,7 +736,8 @@ impl Program<'_> {
         } else {
             self.key(&f.name)
         }
-        self.function(f.recv.as_ref(), &f.params, &f.body)?;
+        let host = f.is_extern.then(|| format!("{}.{}", f.extern_host, f.name));
+        self.function(f.recv.as_ref(), &f.params, &f.body, host)?;
         self.rt("define");
         Ok(())
     }

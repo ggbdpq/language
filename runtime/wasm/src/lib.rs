@@ -101,6 +101,7 @@ struct Store {
     scopes: Vec<usize>,
     stack: Vec<Frame>,
     out: String,
+    exchange: Vec<u8>,
 }
 // trap 会直接离开 Wasm 栈，错误读取不能再次借用发生 trap 的值区。
 thread_local! {
@@ -816,11 +817,85 @@ macro_rules! export {
 export!(
     reset() | s | {
         *s = Store {
-            vals: vec![Void, Bool(false), Bool(true)],
+            vals: vec![Void, Bool(false), Bool(true), Chan(VecDeque::new())],
             next_gc: 512,
             ..Store::default()
         };
         0
+    }
+);
+// 任务队列占固定根槽。参数列表在 spawn 时快照，循环回收按普通值图更新句柄。
+const RUNNABLE: usize = 3;
+export!(
+    spawn(f, args) | s | {
+        let Chan(queue) = &mut s.vals[RUNNABLE] else {
+            unreachable!()
+        };
+        queue.extend([f, args]);
+        0
+    }
+);
+export!(
+    pending(ch) | s | {
+        let Chan(queue) = &s.vals[RUNNABLE] else {
+            unreachable!()
+        };
+        Id::from(!queue.is_empty() && matches!(s.val(ch), Chan(q) if q.is_empty()))
+    }
+);
+export!(
+    resume() | s | {
+        let Chan(queue) = &mut s.vals[RUNNABLE] else {
+            unreachable!()
+        };
+        let f = queue.pop_front().unwrap();
+        let args = queue.pop_front().unwrap();
+        s.enter_call(f, Args::List(args))
+    }
+);
+
+// 默认拒绝。宿主只接触一次调用的副本，不把值句柄或文件描述符交给用户程序。
+export!(host(p, _n) | s | s.fail(&format!("missing capability: {}", name(&p))));
+export!(
+    host_request(p, n) | s | {
+        let mut data = vec![Json::from(name(&p))];
+        for i in 0..n {
+            let value = match &*s.scalar(s.argument(i)) {
+                Int(x) => Json::Array(vec![Json::from(x.to_string())]),
+                Float(x) if x.is_finite() => Json::from(*x),
+                Bool(x) => Json::from(*x),
+                Str(x) => Json::from(x.as_str()),
+                _ => s.fail("unsupported extern argument"),
+            };
+            data.push(value);
+        }
+        s.exchange = serde_json::to_vec(&data).unwrap();
+        s.exchange.as_ptr() as Id
+    }
+);
+export!(host_size() | s | s.exchange.len() as Id);
+export!(
+    host_buffer(n) | s | {
+        s.exchange.resize(n as usize, 0);
+        s.exchange.as_mut_ptr() as Id
+    }
+);
+export!(
+    host_result() | s | {
+        let v = match serde_json::from_slice::<Json>(&s.exchange) {
+            Ok(Json::Null) => return 0,
+            Ok(Json::Bool(b)) => Bool(b),
+            Ok(Json::String(text)) => Str(text),
+            Ok(Json::Number(n)) => Float(n.as_f64().unwrap()),
+            Ok(Json::Array(a)) if a.len() == 1 => {
+                let Some(v) = a[0].as_str().and_then(|x| x.parse::<i64>().ok()) else {
+                    s.fail("extern integer out of range")
+                };
+                Int(v)
+            }
+            _ => s.fail("unsupported extern result"),
+        };
+        s.newval(v)
     }
 );
 export!(mark() | s | s.vals.len() as Id);

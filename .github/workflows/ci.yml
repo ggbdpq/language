@@ -202,6 +202,7 @@ jobs:
           python benchmarks/cart/wasm/verify.py
           # 三宿主验证从源码重建的运行时，五路验证使用仓库随附版本。
           LANG_WASM_RUNTIME="$PWD/runtime/wasm/target/wasm32-unknown-unknown/release/lang_rt.wasm" python runtime/wasm/check.py
+          python runtime/wasm/test_p1.py
           python runtime/wasm/test_cli.py --all
       - uses: actions/upload-artifact@v4
         with:

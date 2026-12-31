@@ -2,8 +2,8 @@
   (core module $runtime)
   (core module $app)
   (core instance $lang (instantiate $runtime))
-  (core instance $program (instantiate $app (with "lang" (instance $lang))))
   (alias core export $lang "memory" (core memory $mem))
+  (core instance $program (instantiate $app (with "lang" (instance $lang))))
   ;; 每次执行独占实例。main 返回后可用常量区头部传递 stdout 的地址和长度。
   (core module $adapter
     (import "lang" "memory" (memory 1))

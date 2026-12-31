@@ -12,7 +12,7 @@ import (
 )
 
 // 所有用户函数为 () -> i32。函数表保存真实的 Wasm 函数，运行时只管理值和帧。
-const runtimeABI = "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot 2project"
+const runtimeABI = "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot 2project 2host 2spawn 1pending 0resume"
 
 type program struct {
 	rowFields          map[string]int
@@ -128,10 +128,6 @@ func (p *program) start(ip *ir.Prog) error {
 	p.drop()
 
 	for _, fn := range ip.Fns {
-		if fn.Extern {
-			return fmt.Errorf("wasm 缺少 extern 能力 %s", fn.Name)
-		}
-
 		name, params := fn.Name, fn.Params
 		if fn.Recv != nil {
 			if fn.Recv.Typ.Sym == nil {
@@ -143,7 +139,11 @@ func (p *program) start(ip *ir.Prog) error {
 		}
 
 		p.key(name)
-		p.function(params, fn.Body)
+		host := ""
+		if fn.Extern {
+			host = fn.ExternHost + "." + name
+		}
+		p.function(params, fn.Body, host)
 		p.rt("define")
 		p.drop()
 	}
@@ -173,7 +173,7 @@ func (p *program) finish() {
 	p.count++
 }
 
-func (p *program) function(params []*ir.Local, body []ir.Stmt) {
+func (p *program) function(params []*ir.Local, body []ir.Stmt, host string) {
 	saved, n := p.code, p.temps
 
 	p.code, p.temps = nil, 0
@@ -184,7 +184,14 @@ func (p *program) function(params []*ir.Local, body []ir.Stmt) {
 		p.drop()
 	}
 
-	p.block(body, -1)
+	if host != "" {
+		p.key(host)
+		p.num(len(params))
+		p.rt("host")
+		p.code.emit(15)
+	} else {
+		p.block(body, -1)
+	}
 	p.finish()
 	p.code, p.temps = saved, n
 	p.num(p.count - 1)
@@ -254,7 +261,23 @@ func (p *program) call(c *ir.Call) {
 	switch {
 	case c.Builtin != "":
 		p.key(c.Builtin)
-		p.arguments("builtin", c.Args)
+		if c.Builtin != "recv" {
+			p.arguments("builtin", c.Args)
+			return
+		}
+		// 接收方只求值一次。队列空时才让出执行权，返回后重新检查。
+		p.expr(c.Args[0])
+		ch := p.save()
+		p.code.emit(loop, void)
+		p.code.get(ch)
+		p.rt("pending")
+		p.code.emit(4, void)
+		p.rt("resume")
+		p.invoke()
+		p.drop()
+		p.code.emit(br, 1, end, end)
+		p.code.get(ch)
+		p.rt("builtin1")
 	case c.Method != nil:
 		p.key(c.Method.Name)
 		p.arguments("method", append([]ir.Expr{c.Recv}, c.Args...))
@@ -313,7 +336,7 @@ func (p *program) expr(e ir.Expr) {
 		p.key(v.Name)
 		p.rt("get")
 	case *ir.FnLit:
-		p.function(v.Params, v.Body)
+		p.function(v.Params, v.Body, "")
 	case *ir.Call:
 		p.call(v)
 	case *ir.Ctor:
@@ -818,12 +841,12 @@ func (p *program) stmt(s ir.Stmt, d int) {
 	case *ir.Spawn:
 		p.key(v.Fn.Name)
 		p.rt("get")
-		p.arguments("enter", v.Args)
-		p.invoke()
+		p.args(v.Args)
+		p.rt("spawn")
 		p.drop()
 	case *ir.FnDef:
 		p.key(v.Fn.Name)
-		p.function(v.Fn.Params, v.Fn.Body)
+		p.function(v.Fn.Params, v.Fn.Body, "")
 		p.rt("define")
 		p.drop()
 	default:

@@ -13,7 +13,7 @@ namespace Lang.Cli;
 // 用户函数用 call_indirect 调用，标准库的值与帧操作使用静态导入。
 internal sealed class WasmProgram(HirProg prog, Analysis analysis)
 {
-    private static readonly string[] Abi = "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot 2project".Split(' ');
+    private static readonly string[] Abi = "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot 2project 2host 2spawn 1pending 0resume".Split(' ');
     private static readonly Dictionary<string, int> Ids = Abi.Select((key, i) => (key, i)).ToDictionary(t => t.key[1..], t => t.i);
     private readonly Bytes data = [];
     private readonly Dictionary<string, int> offsets = [];
@@ -232,7 +232,22 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
                 break;
             case E.Call { Builtin: { Length: > 0 } key } call:
                 Key(key);
-                CallArgs("builtin", call.Args);
+                if (key != "recv")
+                {
+                    CallArgs("builtin", call.Args);
+                    break;
+                }
+                Expr(call.Args[0]);
+                int ch = Save();
+                code.Emit(3, 64);
+                Get(ch);
+                Rt("pending");
+                code.Emit(4, 64);
+                Rt("resume");
+                Invoke();
+                code.Emit(26, 12, 1, 11, 11);
+                Get(ch);
+                Rt("builtin1");
                 break;
             case E.Call call:
                 if (call.Callee != null) Expr(call.Callee);
@@ -580,8 +595,8 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
                 case S.Spawn spawn:
                     Symbol(spawn.Func);
                     Rt("get");
-                    CallArgs("enter", spawn.Args);
-                    Invoke();
+                    Seq(spawn.Args);
+                    Rt("spawn");
                     break;
                 case S.FnStmt fn:
                     Declare(fn.Func);
@@ -601,7 +616,7 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
         body.Emit(65, 0, 11);
         bodies.Add(body);
     }
-    private void Function(IEnumerable<HirParam> args, IReadOnlyList<S> body)
+    private void Function(IEnumerable<HirParam> args, IReadOnlyList<S> body, string? host = null)
     {
         var outer = code;
         var saved = locals;
@@ -615,7 +630,14 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
             Rt("param");
             code.Add(26);
         }
-        Block(body);
+        if (host is not null)
+        {
+            Key(host);
+            Num(i);
+            Rt("host");
+            code.Add(15);
+        }
+        else Block(body);
         Finish();
         code = outer;
         locals = saved;
@@ -624,7 +646,6 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
     }
     private void Declare(HirFn f)
     {
-        if (f.IsExtern) throw new InvalidDataException("缺少 extern 能力 " + f.Name);
         if (f.Recv != null)
         {
             if (f.Recv.TypeId is not
@@ -637,7 +658,7 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
         else
         {
             Key(f.Name);
-            Function(f.Params, f.Body);
+            Function(f.Params, f.Body, f.IsExtern ? f.ExternHost + "." + f.Name : null);
         }
         Rt("define");
     }

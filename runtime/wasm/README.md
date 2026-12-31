@@ -19,12 +19,42 @@ node runtime/wasm/run.cjs conformance/syntax/hello-world/out/main.wasm
 - Node.js 与 Chromium 使用 [host.cjs](host.cjs) 组装实例。`main` 返回后复制 UTF-8 输出，出错时读取可用的错误信息并报告失败。每次运行使用新实例。循环头会回收不可达的临时值，已扩展的线性内存供该实例复用。详见[动态值回归与测量](../../benchmarks/p0/README.md)。
 - Wasmtime 使用 [command.wat](command.wat) 将运行时、用户模块和适配器封装成组件，启用 WASI Preview 2 链接器。测试宿主调用组件导出的 `run: func() -> string`，复制输出后执行 `post_return`。该组件不授予文件和网络访问权。
 
+## 宿主授权
+
+重新构建程序并配对同版 `lang_rt.wasm`。未注册函数可以编译，只有实际调用才报告 `missing capability: 宿主.函数名`；默认运行器没有文件、网络或外部调用权限。纯函数库不受影响。
+
+```lang-go
+extern "go" {
+    fn readFile(key: string): string
+    fn writeFile(key: string, text: string)
+    fn httpGet(url: string): string
+    fn plus(n: int, d: int): int
+}
+fn main() { println(readFile("input"), plus(40, 2)) }
+```
+
+Node.js 和浏览器调用 `await execute(binary, runtime, grants)`，要求支持 WebAssembly JSPI。原有不传 grants 的调用仍同步。授权按实例生效，只对精确键生效，文件名是逻辑名，不解析为系统路径。
+
+```js
+const grants = {
+    readFiles: new Map([["input", () => fs.readFile(fixedPath, "utf8")]]),
+    writeFiles: new Map([["output", text => fs.writeFile(fixedOutput, text)]]),
+    urls: new Set(["https://example.org/data"]),
+    extern: new Map([["go.plus", (a, b) => a + b]])
+}
+```
+
+示例中的 fs 为 Node 的 fs/promises，路径由应用固定。浏览器可改用应用选定的文件句柄。HTTP 仅允许列出的完整 URL，GET 不携带凭据、不跟随重定向，非 2xx 失败。这里是显式声明的 httpGet，不等同于解释器的 http.get。外部函数签名由应用核实，int 对应 JS BigInt，float 对应有限 Number，另支持字符串、布尔值和无返回值。
+
+Wasmtime 组件使用 [grants.py](grants.py) 的 `execute(binary, reads=..., writes=..., urls=..., extern=...)`。四个字典分别是逻辑名到无参读函数、逻辑名到写函数、完整 URL 到无参请求函数、限定名到外部函数。只把参数副本交给应用；应用负责限定实际路径、请求及重定向。不开放 WASI 目录或套接字。
+
 ## 复现验收
 
 按[购物车环境说明](../../benchmarks/cart/wasm/README.md)构建五套 CLI，并设置 `LANG_GO`、`LANG_RS`、`CHROMIUM`。Node.js 24 和 Go 应在 PATH 中。使用 Python 3.14 及 `wasmtime==51.0.0`。从仓库根目录执行以下命令。
 
 ```bash
 python runtime/wasm/check.py
+python runtime/wasm/test_p1.py
 python runtime/wasm/test_cli.py --all
 python benchmarks/cart/wasm/verify.py
 ```

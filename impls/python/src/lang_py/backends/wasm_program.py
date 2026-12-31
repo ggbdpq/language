@@ -4,7 +4,7 @@ from ..ir import nodes as ir
 from ..typesys.model import TK
 from .wasm import OPS, leb, blob
 
-ABI = "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot 2project".split()
+ABI = "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot 2project 2host 2spawn 1pending 0resume".split()
 IDS = {entry[1:]: i for i, entry in enumerate(ABI)}
 
 
@@ -67,7 +67,20 @@ def executable(prog: ir.Prog) -> bytes:
     def call(e):
         if e.builtin:
             key(e.builtin)
-            arguments("builtin", e.args)
+            if e.builtin != "recv":
+                arguments("builtin", e.args)
+                return
+            expr(e.args[0])
+            ch = save()
+            emit(3, 64)
+            get(ch)
+            rt("pending")
+            emit(4, 64)
+            rt("resume")
+            invoke()
+            emit(26, 12, 1, 11, 11)
+            get(ch)
+            rt("builtin1")
         elif e.method:
             key(e.method.name)
             arguments("method", [e.recv, *e.args])
@@ -474,8 +487,8 @@ def executable(prog: ir.Prog) -> bytes:
             elif isinstance(s, ir.Spawn):
                 key(s.fn.name)
                 rt("get")
-                arguments("enter", s.args)
-                invoke()
+                seq(s.args)
+                rt("spawn")
             elif isinstance(s, ir.FnDef):
                 key(s.fn.name)
                 function(s.fn.params, s.fn.body)
@@ -495,7 +508,7 @@ def executable(prog: ir.Prog) -> bytes:
             )
         )
 
-    def function(params, stmts):
+    def function(params, stmts, host=None):
         nonlocal code, locals_count
         outer, saved = code, locals_count
         code, locals_count = bytearray(), 0
@@ -504,7 +517,13 @@ def executable(prog: ir.Prog) -> bytes:
             num(i)
             rt("param")
             emit(26)
-        block(stmts)
+        if host:
+            key(host)
+            num(len(params))
+            rt("host")
+            emit(15)
+        else:
+            block(stmts)
         finish()
         code, locals_count = outer, saved
         num(len(bodies) - 1)
@@ -513,10 +532,9 @@ def executable(prog: ir.Prog) -> bytes:
     rt("reset")
     emit(26)
     for fn in prog.fns:
-        if fn.extern:
-            raise ValueError("缺少 extern 能力 " + fn.name)
         key(fn.recv.typ.sym.name + "." + fn.name if fn.recv else fn.name)
-        function([fn.recv, *fn.params] if fn.recv else fn.params, fn.body)
+        function([fn.recv, *fn.params] if fn.recv else fn.params, fn.body,
+                 fn.extern_host + "." + fn.name if fn.extern else None)
         rt("define")
         emit(26)
     block(prog.globals)

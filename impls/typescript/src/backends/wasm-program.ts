@@ -2,7 +2,7 @@
 import type { IrExpr, IrStmt, IrProg, IrPat, IrLocal } from "../ir/model.js";
 import { leb, blob, ops } from "./wasm.js";
 const abi =
-  "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot 2project".split(
+  "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot 2project 2host 2spawn 1pending 0resume".split(
     " ",
   );
 const ids = new Map(abi.map((a, i) => [a.slice(1), i]));
@@ -158,7 +158,21 @@ export function executable(prog: IrProg): Uint8Array {
       case "call":
         if (e.builtin) {
           key(e.builtin);
-          callArgs("builtin", e.args);
+          if (e.builtin !== "recv") {
+            callArgs("builtin", e.args);
+            break;
+          }
+          expr(e.args[0]!);
+          const ch = save();
+          c.push(3, 64);
+          get(ch);
+          rt("pending");
+          c.push(4, 64);
+          rt("resume");
+          invoke();
+          c.push(26, 12, 1, 11, 11);
+          get(ch);
+          rt("builtin1");
         } else if (e.method) {
           key(e.method.name);
           callArgs("method", [e.recv!, ...e.args]);
@@ -483,8 +497,8 @@ export function executable(prog: IrProg): Uint8Array {
         case "spawn":
           key(s.fn!.name);
           rt("get");
-          callArgs("enter", s.args);
-          invoke();
+          seq(s.args);
+          rt("spawn");
           break;
         case "fn_def":
           key(s.fn.name);
@@ -498,7 +512,7 @@ export function executable(prog: IrProg): Uint8Array {
   function finish() {
     bodies.push(blob([1, ...leb(locals), 127, ...c, 65, 0, 11]));
   }
-  function fn(params: readonly IrLocal[], stmts: readonly IrStmt[]) {
+  function fn(params: readonly IrLocal[], stmts: readonly IrStmt[], host?: string) {
     const outer = c,
       saved = locals;
     c = [];
@@ -509,7 +523,12 @@ export function executable(prog: IrProg): Uint8Array {
       rt("param");
       c.push(26);
     });
-    block(stmts);
+    if (host) {
+      key(host);
+      num(params.length);
+      rt("host");
+      c.push(15);
+    } else block(stmts);
     finish();
     c = outer;
     locals = saved;
@@ -519,9 +538,8 @@ export function executable(prog: IrProg): Uint8Array {
   rt("reset");
   c.push(26);
   for (const f of prog.fns) {
-    if (f.extern) throw Error("缺少 extern 能力 " + f.name);
     key(f.recv ? f.recv.typ.sym!.name + "." + f.name : f.name);
-    fn(f.recv ? [f.recv, ...f.params] : f.params, f.body);
+    fn(f.recv ? [f.recv, ...f.params] : f.params, f.body, f.extern ? f.externHost + "." + f.name : undefined);
     rt("define");
     c.push(26);
   }
