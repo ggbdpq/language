@@ -403,9 +403,13 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
                     continue;
                 case S.ForIn f:
                     Expr(f.Iter);
-                    string? accum = f.Body is [S.Assign { Value: {
-                        Op: AssignOp.AddAssign, Target: E.LocalRef dst, Rhs: E.LocalRef src
-                    }}] && src.Name == f.Variable && dst.Name != f.Variable ? dst.Name : null;
+                    string? accum = f.Body is [S.Assign
+                    {
+                        Value:
+                        {
+                            Op: AssignOp.AddAssign, Target: E.LocalRef dst, Rhs: E.LocalRef src
+                        }
+                    }] && src.Name == f.Variable && dst.Name != f.Variable ? dst.Name : null;
                     if (accum != null)
                     {
                         int source = Save();
