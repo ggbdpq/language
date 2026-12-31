@@ -625,7 +625,36 @@ impl<'a> Builder<'a> {
 
     // —— 表达式 ——
 
+    // 长算式递归时避免为每一项保留整个表达式分派的栈帧。
     fn expr(&mut self, e: &Expr) -> Result<HirExpr, BuildError> {
+        let Expr::Binary { span, op, lhs, rhs } = e else {
+            return self.non_binary(e);
+        };
+        let ty = self.a.type_of(e);
+        let meta = self.node(*span);
+        let l = self.expr(lhs)?;
+        let r = self.expr(rhs)?;
+        match op {
+            AstBinaryOp::AndAnd => Ok(HirExpr::AndThen {
+                meta: with_ty_opt(meta, Some(TypeTables::BOOL)),
+                lhs: Box::new(l),
+                rhs: Box::new(r),
+            }),
+            AstBinaryOp::OrOr => Ok(HirExpr::OrElse {
+                meta: with_ty_opt(meta, Some(TypeTables::BOOL)),
+                lhs: Box::new(l),
+                rhs: Box::new(r),
+            }),
+            other => Ok(HirExpr::Binary {
+                meta: with_ty_opt(meta, ty),
+                op: map_binary_op(*other),
+                lhs: Box::new(l),
+                rhs: Box::new(r),
+            }),
+        }
+    }
+
+    fn non_binary(&mut self, e: &Expr) -> Result<HirExpr, BuildError> {
         let ty = self.a.type_of(e);
         match e {
             Expr::IntLit { span, value } => Ok(HirExpr::Lit(HirLit {
@@ -706,30 +735,7 @@ impl<'a> Builder<'a> {
                 })
             }
 
-            Expr::Binary { span, op, lhs, rhs } => {
-                let meta = self.node(*span);
-                let l = self.expr(lhs)?;
-                let r = self.expr(rhs)?;
-                match op {
-                    AstBinaryOp::AndAnd => Ok(HirExpr::AndThen {
-                        meta: with_ty_opt(meta, Some(TypeTables::BOOL)),
-                        lhs: Box::new(l),
-                        rhs: Box::new(r),
-                    }),
-                    AstBinaryOp::OrOr => Ok(HirExpr::OrElse {
-                        meta: with_ty_opt(meta, Some(TypeTables::BOOL)),
-                        lhs: Box::new(l),
-                        rhs: Box::new(r),
-                    }),
-                    other => Ok(HirExpr::Binary {
-                        meta: with_ty_opt(meta, ty),
-                        op: map_binary_op(*other),
-                        lhs: Box::new(l),
-                        rhs: Box::new(r),
-                    }),
-                }
-            }
-
+            Expr::Binary { .. } => unreachable!("二元表达式由 expr 单独处理"),
             Expr::Range { span, lo, hi } => {
                 let meta = with_ty_opt(self.node(*span), ty);
                 let l = self.expr(lo)?;

@@ -14,6 +14,7 @@ node runtime/wasm/run.cjs conformance/syntax/hello-world/out/main.wasm
 
 - Go、TypeScript 和 Python 从各自的 Core IR 编码，Rust 与 C# 从各自的 HIR 编码。`build wasm` 不调用另一套编译器。动态调用通过 Wasm 函数表和 `call_indirect` 执行。至多两个参数直接传递，方法接收者占一个位置。闭包复用捕获的变量槽，详见[调用规则与实测](../../benchmarks/p2/README.md)。
 - 静态整数表达式通过 `unbox_int` 和 `box_int` 与通用值互通。结构体由 `row` 和 `member` 构造，`slot` 读取值句柄，`int_slot` 直接读取 i64。新模块需与新版运行时配套使用，详见[专门化与回归](../../benchmarks/p3/README.md)。
+- 只读结构体数组循环可用 `project` 紧排所需的整数字段。循环内直接读取 Wasm 局部变量，字段写入和可能修改别名的调用保留普通迭代。详见[布局、约束与实测](../../benchmarks/p4/README.md)。
 - 每个程序配对一个独立的 [lang_rt.wasm](lang_rt.wasm)。用户模块导入 `lang.memory`、`lang.pool` 及值操作函数。常量区上限为 64 KiB，每条常量以小端 u32 字节数开头，随后为 UTF-8 字节。内部 i32 值句柄仅在本次执行有效。当前程序运行时要求 SIMD128，生成器会导入 `array` 和 `sum`，详见[数值循环验收](../../benchmarks/p1/README.md)。
 - Node.js 与 Chromium 使用 [host.cjs](host.cjs) 组装实例。`main` 返回后复制 UTF-8 输出，出错时读取可用的错误信息并报告失败。每次运行使用新实例。循环头会回收不可达的临时值，已扩展的线性内存供该实例复用。详见[动态值回归与测量](../../benchmarks/p0/README.md)。
 - Wasmtime 使用 [command.wat](command.wat) 将运行时、用户模块和适配器封装成组件，启用 WASI Preview 2 链接器。测试宿主调用组件导出的 `run: func() -> string`，复制输出后执行 `post_return`。该组件不授予文件和网络访问权。

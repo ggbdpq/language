@@ -94,6 +94,7 @@ struct Store {
     next_gc: usize,
     last_base: Id,
     field_slots: [usize; 32],
+    projected: Vec<Id>,
     globals: Env,
     methods: BTreeMap<String, BTreeMap<String, Id>>,
     bindings: Pairs,
@@ -957,6 +958,46 @@ export!(
             _ => panic!("bad slice"),
         };
         s.newval(v)
+    }
+);
+// 仅用于编译器证明无写入和别名调用的循环。按首次读取顺序紧排字段句柄，
+// 投影循环不嵌套、不调用用户函数。句柄都早于循环 mark，循环中 GC 不会移动它们。
+// 首字为后续数据的字节数，地址只在当前循环有效。下一次投影复用缓冲区。
+export!(
+    project(x, layout) | s | {
+        let mut columns: Vec<_> = name(&layout)
+            .split(',')
+            .enumerate()
+            .map(|(pos, key)| (key, pos, None))
+            .collect();
+        let mut data = std::mem::take(&mut s.projected);
+        let rows = s.items(x);
+        data.clear();
+        data.reserve(1 + rows.len() * columns.len());
+        data.push(0);
+        for &row in rows {
+            let Rec(_, fields) = s.val(row) else {
+                panic!("expected record")
+            };
+            for (key, pos, cached) in &mut columns {
+                let matches = |&(k, _): &(Id, Id)| match s.val(k) {
+                    FieldName(p) => Some(*p) == *cached || name(p) == *key,
+                    Str(t) => t == *key,
+                    _ => false,
+                };
+                if !fields.get(*pos).is_some_and(matches) {
+                    *pos = fields.iter().position(matches).expect("missing field");
+                }
+                let (k, v) = fields[*pos];
+                if let FieldName(p) = s.val(k) {
+                    *cached = Some(*p);
+                }
+                data.push(v);
+            }
+        }
+        data[0] = ((data.len() - 1) * size_of::<Id>()) as Id;
+        s.projected = data;
+        s.projected.as_ptr() as Id
     }
 );
 export!(

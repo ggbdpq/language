@@ -1,0 +1,21 @@
+struct Entry {
+    price: int
+    qty: int
+    stock: int
+}
+
+fn main() {
+    var rows: [Entry] = []
+    for i in 0..4096 {
+        push(rows, Entry{price: 127 + i, qty: 1 + i % 8, stock: 6})
+    }
+    var total = 0
+    for round in 0..32 {
+        for row in rows {
+            if row.qty <= row.stock && row.price > 0 {
+                total += row.price * row.qty + row.price
+            }
+        }
+    }
+    println(total)
+}

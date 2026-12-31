@@ -5,10 +5,12 @@ const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs")
 const { tmpdir } = require("node:os")
 const { join, resolve } = require("node:path")
 
-const paths = process.argv.slice(2).map(p => resolve(p))
+const paths = process.argv.slice(2, 6).map(p => resolve(p))
+const fixture = process.argv[6]
 strictEqual(paths.length, 4, "需要两组 CLI 和 lang_rt.wasm 路径")
 const load = p => new WebAssembly.Module(readFileSync(p))
-const source = ["../cart/main.lang-go", "checkout.lang-go"]
+const expected = fixture ? readFileSync(join(fixture, "stdout.txt"), "utf8").trimEnd() + "\n" : "94272650 151\n"
+const source = fixture ? readFileSync(join(fixture, "main.lang-go"), "utf8") : ["../cart/main.lang-go", "checkout.lang-go"]
     .map(file => readFileSync(join(__dirname, file), "utf8")).join("\n")
 
 function build(cli, runtime) {
@@ -31,7 +33,7 @@ function run({ app, rt, samples }, measure) {
     const ms = performance.now() - start
     const memory = lang.memory.buffer
     const out = Buffer.from(memory, lang.stdout_ptr(), lang.stdout_len())
-    strictEqual(out.toString(), "94272650 151\n")
+    strictEqual(out.toString(), expected)
     if (measure) samples.push([ms, memory.byteLength / 1048576])
 }
 

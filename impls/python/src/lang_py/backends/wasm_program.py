@@ -4,7 +4,7 @@ from ..ir import nodes as ir
 from ..typesys.model import TK
 from .wasm import OPS, leb, blob
 
-ABI = "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot".split()
+ABI = "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot 2project".split()
 IDS = {entry[1:]: i for i, entry in enumerate(ABI)}
 
 
@@ -125,7 +125,14 @@ def executable(prog: ir.Prog) -> bytes:
 
     slots = {(s.name, f.name): i for s in prog.structs for i, f in enumerate(s.fields)}
 
+    row_fields = {}
+
     def field(e, raw=False):
+        if e.name in row_fields:
+            get(row_fields[e.name])
+            if raw:
+                rt("unbox_int")
+            return
         expr(e.obj)
         key(e.name)
         t = e.obj.typ
@@ -306,6 +313,74 @@ def executable(prog: ir.Prog) -> bytes:
         rt("reclaim")
         emit(26)
 
+    def project(loop):
+        # 只接收当前行的整数字段。遇到别名写入、取址、遮蔽或未知调用时保留普通迭代。
+        fields = {}
+
+        def pure(e):
+            if isinstance(e, ir.Field):
+                if (isinstance(e.obj, ir.LocalGet) and e.obj.local.name == loop.var.name
+                        and e.obj.typ.kind == TK.STRUCT
+                        and e.typ.kind == TK.INT):
+                    fields[e.name] = None
+                    return True
+                return False
+            if isinstance(e, ir.LocalGet):
+                return e.local.name != loop.var.name
+            if isinstance(e, ir.Binary):
+                return pure(e.l) and pure(e.r)
+            if isinstance(e, ir.Unary):
+                return e.op != "&" and pure(e.x)
+            if isinstance(e, ir.Match):
+                return pure(e.scrut) and all(isinstance(a.pat, (ir.WildPat, ir.LitPat)) and pure(a.body)
+                                             for a in e.arms)
+            if isinstance(e, ir.Ctor) or (isinstance(e, ir.Call) and e.builtin == "err"):
+                return len(e.args) == 1 and pure(e.args[0])
+            return isinstance(e, ir.Const)
+
+        def safe(s):
+            if isinstance(s, ir.If):
+                return pure(s.cond) and all(map(safe, s.then)) and all(map(safe, s.els))
+            if isinstance(s, ir.Assign):
+                return isinstance(s.target, ir.LocalGet) and s.target.typ.kind == TK.INT and pure(s.val)
+            if isinstance(s, ir.Let):
+                return s.local.name != loop.var.name and pure(s.init)
+            if isinstance(s, ir.Return):
+                return pure(s.val)
+            return isinstance(s, (ir.Break, ir.Continue))
+
+        if loop.kind != ir.IterKind.SLICE or not all(map(safe, loop.body)) or not fields:
+            return False
+        key(",".join(fields))
+        rt("project")
+        ptr = save()
+        get(ptr)
+        get(ptr)
+        emit(40, 2, 0, 106)
+        limit = save()
+        loop_head()
+        get(ptr)
+        get(limit)
+        emit(70, 13, 1)
+        for i, name in enumerate(fields):
+            get(ptr)
+            emit(40, 2)
+            code.extend(leb((i + 1) * 4))
+            row_fields[name] = save()
+        get(ptr)
+        num(len(fields) * 4)
+        emit(106, 33)
+        code.extend(leb(ptr))
+        num(0)
+        rt("scope")
+        emit(26)
+        block(loop.body, 0)
+        row_fields.clear()
+        num(0)
+        rt("unscope")
+        emit(26, 12, 0, 11, 11)
+        return True
+
     def block(stmts, d=-1):
         for s in stmts:
             if isinstance(s, ir.Let):
@@ -349,6 +424,8 @@ def executable(prog: ir.Prog) -> bytes:
                 continue
             elif isinstance(s, ir.ForIn):
                 expr(s.iter)
+                if project(s):
+                    continue
                 a = s.body[0] if len(s.body) == 1 else None
                 guarded = (
                     isinstance(a, ir.Assign)

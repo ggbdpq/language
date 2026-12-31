@@ -2,7 +2,7 @@
 import type { IrExpr, IrStmt, IrProg, IrPat, IrLocal } from "../ir/model.js";
 import { leb, blob, ops } from "./wasm.js";
 const abi =
-  "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot".split(
+  "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot 2project".split(
     " ",
   );
 const ids = new Map(abi.map((a, i) => [a.slice(1), i]));
@@ -78,7 +78,14 @@ export function executable(prog: IrProg): Uint8Array {
       });
   }
   const slots = new Map(prog.structs.map(s => [s.name, new Map(s.fields.map((f, i) => [f.name, i]))]));
+  const rowFields = new Map<string, number>();
   function field(e: Extract<IrExpr, { kind: "field" }>, raw = false) {
+    const slot = rowFields.get(e.name);
+    if (slot !== undefined) {
+      get(slot);
+      if (raw) rt("unbox_int");
+      return;
+    }
     expr(e.obj);
     key(e.name);
     const t = e.obj.typ;
@@ -297,6 +304,67 @@ export function executable(prog: IrProg): Uint8Array {
     c.push(26);
   }
 
+  // 仅对只读行投影。未知调用、取址、遮蔽以及字段写入均保留普通迭代。
+  function project(loop: Extract<IrStmt, { kind: "for_in" }>): boolean {
+    const fields = new Set<string>();
+    function pure(e?: IrExpr): boolean {
+      switch (e?.kind) {
+        case "const": return true;
+        case "local_get": return e.local.name !== loop.variable.name;
+        case "field":
+          if (e.obj.kind !== "local_get" || e.obj.local.name !== loop.variable.name ||
+              e.obj.typ.kind !== "struct" || e.typ.kind !== "int") return false;
+          fields.add(e.name);
+          return true;
+        case "binary": return pure(e.l) && pure(e.r);
+        case "unary": return e.op !== "&" && pure(e.x);
+        case "match": return pure(e.scrut) && e.arms.every(a =>
+          (a.pat.kind === "lit_pat" || a.pat.kind === "wild_pat") && pure(a.body));
+        case "call": return e.builtin === "err" && e.args.length === 1 && pure(e.args[0]);
+        case "ctor": return e.args.length === 1 && pure(e.args[0]);
+        default: return false;
+      }
+    }
+    function safe(s: IrStmt): boolean {
+      switch (s.kind) {
+        case "if": return pure(s.cond) && s.then.every(safe) && s.els.every(safe);
+        case "assign": return s.target.kind === "local_get" && s.target.typ.kind === "int" && pure(s.val);
+        case "let": return s.local.name !== loop.variable.name && pure(s.init);
+        case "return": return pure(s.val);
+        case "break": case "continue": return true;
+        default: return false;
+      }
+    }
+    if (loop.iterKind !== "slice" || !loop.body.every(safe) || !fields.size) return false;
+    key([...fields].join(","));
+    rt("project");
+    const ptr = save();
+    get(ptr);
+    get(ptr);
+    c.push(40, 2, 0, 106);
+    const limit = save();
+    loopHead();
+    get(ptr);
+    get(limit);
+    c.push(70, 13, 1);
+    for (const name of fields) {
+      get(ptr);
+      c.push(40, 2, ...leb((rowFields.size + 1) * 4));
+      rowFields.set(name, save());
+    }
+    get(ptr);
+    num(fields.size * 4);
+    c.push(106, 33, ...leb(ptr));
+    num(0);
+    rt("scope");
+    c.push(26);
+    block(loop.body, 0);
+    rowFields.clear();
+    num(0);
+    rt("unscope");
+    c.push(26, 12, 0, 11, 11);
+    return true;
+  }
   function block(stmts: readonly IrStmt[], depth = -1) {
     for (const s of stmts) {
       switch (s.kind) {
@@ -367,6 +435,7 @@ export function executable(prog: IrProg): Uint8Array {
           continue;
         case "for_in": {
           expr(s.iter);
+          if (project(s)) continue;
           const a = s.body.length === 1 ? s.body[0] : undefined;
           const accum = a?.kind === "assign" && a.op === "+=" &&
             a.target.kind === "local_get" && a.val.kind === "local_get" &&

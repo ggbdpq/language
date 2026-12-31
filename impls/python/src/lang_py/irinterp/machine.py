@@ -211,7 +211,7 @@ class Machine:
             raise LangRuntimeError("该类型不可迭代")
         for item in items:
             body = _Frame(f)
-            body.vars[id(st.var)] = [item]
+            body.vars[id(st.var)] = [copy_value(item)]
             try:
                 self._exec_stmts(st.body, body)
             except SignalContinue:

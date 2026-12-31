@@ -232,9 +232,12 @@ public static class CodeGen
                             break;
                         }
 
-                        return marked;
+                        j = -1;
+                        break;
                     default:
-                        return marked; // 根（LocalGet/GlobalGet）= 链头，停
+                        // 当前写链到达根，继续检查同一块的后续写入。
+                        j = -1;
+                        break;
                 }
 
                 if (j < 0)

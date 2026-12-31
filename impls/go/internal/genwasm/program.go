@@ -6,14 +6,16 @@ import (
 	"fmt"
 	"lang-go/internal/ir"
 	"lang-go/internal/types"
+	"slices"
 	"strconv"
 	"strings"
 )
 
 // 所有用户函数为 () -> i32。函数表保存真实的 Wasm 函数，运行时只管理值和帧。
-const runtimeABI = "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot"
+const runtimeABI = "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot 2project"
 
 type program struct {
+	rowFields          map[string]int
 	slots              map[string]map[string]int
 	ids                map[string]int
 	names              map[string]int
@@ -396,6 +398,15 @@ func (p *program) container(e ir.Expr) {
 }
 
 func (p *program) field(v *ir.Field, raw bool) {
+	if n, ok := p.rowFields[v.Name]; ok {
+		p.code.get(n)
+
+		if raw {
+			p.rt("unbox_int")
+		}
+
+		return
+	}
 	p.expr(v.Obj)
 	p.key(v.Name)
 
@@ -602,6 +613,132 @@ func (p *program) sumGuard(v *ir.ForIn) bool {
 	return true
 }
 
+// 循环体只能读取当前行的整数字段。遇到写字段、取址、遮蔽和未知调用就保留普通迭代。
+type projection struct {
+	row    string
+	fields []string
+}
+
+func (r *projection) field(x *ir.Field) bool {
+	obj, ok := x.Obj.(*ir.LocalGet)
+	if !ok || obj.Local.Name != r.row || obj.Typ().Kind != types.KStruct || x.Typ().Kind != types.KInt {
+		return false
+	}
+
+	if !slices.Contains(r.fields, x.Name) {
+		r.fields = append(r.fields, x.Name)
+	}
+
+	return true
+}
+
+func (r *projection) pure(e ir.Expr) bool {
+	switch x := e.(type) {
+	case *ir.Const:
+		return true
+	case *ir.LocalGet:
+		return x.Local.Name != r.row
+	case *ir.Binary:
+		return r.pure(x.L) && r.pure(x.R)
+	case *ir.Unary:
+		return x.Op != ir.OpRef && r.pure(x.X)
+	case *ir.Field:
+		return r.field(x)
+	case *ir.Match:
+		return r.pure(x.Scrut) && r.arms(x.Arms)
+	case *ir.Ctor:
+		return r.argument(x.Args)
+	case *ir.Call:
+		return x.Builtin == "err" && r.argument(x.Args)
+	}
+
+	return false
+}
+
+func (r *projection) argument(args []ir.Expr) bool {
+	return len(args) == 1 && r.pure(args[0])
+}
+
+func (r *projection) arms(arms []ir.Arm) bool {
+	for _, a := range arms {
+		switch a.Pat.(type) {
+		case *ir.WildPat, *ir.LitPat:
+			if !r.pure(a.Body) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+
+	return true
+}
+
+func (r *projection) safe(stmt ir.Stmt) bool {
+	switch a := stmt.(type) {
+	case *ir.If:
+		return r.pure(a.Cond) && r.body(a.Then) && r.body(a.Else)
+	case *ir.Assign:
+		l, ok := a.Target.(*ir.LocalGet)
+		return ok && l.Typ().Kind == types.KInt && r.pure(a.Val)
+	case *ir.Let:
+		return a.Local.Name != r.row && r.pure(a.Init)
+	case *ir.Return:
+		return r.pure(a.Val)
+	case *ir.Break, *ir.Continue:
+		return true
+	}
+
+	return false
+}
+
+func (r *projection) body(stmts []ir.Stmt) bool {
+	for _, s := range stmts {
+		if !r.safe(s) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func (p *program) forRows(v *ir.ForIn, fields []string) {
+	p.key(strings.Join(fields, ","))
+	p.rt("project")
+	ptr := p.save()
+	p.code.get(ptr)
+	p.code.get(ptr)
+	p.code.emit(0x28, 2, 0, 0x6a)
+	limit := p.save()
+	p.loopHead()
+	p.code.get(ptr)
+	p.code.get(limit)
+	p.code.emit(0x46, brIf, 1)
+
+	p.rowFields = map[string]int{}
+	for i, k := range fields {
+		p.code.get(ptr)
+		p.code.emit(0x28, 2)
+		p.code.index((i + 1) * 4)
+		p.rowFields[k] = p.save()
+	}
+
+	p.code.get(ptr)
+	p.num(len(fields) * 4)
+	p.code.emit(0x6a)
+	p.code.set(ptr)
+
+	p.num(0)
+	p.rt("scope")
+	p.drop()
+	p.block(v.Body, 0)
+	p.rowFields = nil
+	p.num(0)
+	p.rt("unscope")
+	p.drop()
+	p.code.emit(br, 0, end, end)
+}
+
 func (p *program) stmt(s ir.Stmt, d int) {
 	switch v := s.(type) {
 	case *ir.Let:
@@ -644,6 +781,12 @@ func (p *program) stmt(s ir.Stmt, d int) {
 		p.code.emit(br, 0, end, end)
 	case *ir.ForIn:
 		p.expr(v.Iter)
+
+		r := projection{row: v.Var.Name}
+		if v.Kind == ir.IterSlice && r.body(v.Body) && len(r.fields) > 0 {
+			p.forRows(v, r.fields)
+			return
+		}
 		guarded := p.sumGuard(v)
 		p.rt("iter")
 		it := p.save()

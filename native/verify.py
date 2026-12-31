@@ -70,6 +70,7 @@ checks = [
     workload("p0"),
     workload("p1"),
     workload("p2"),
+    workload("p4"),
     static_case,
     ("""fn add(x: int, b: int): int => x + b
 fn index(i: int, n: int): int requires i >= 0, i < n { return i }

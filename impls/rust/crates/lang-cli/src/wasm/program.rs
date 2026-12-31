@@ -2,7 +2,7 @@
 use super::*;
 use lang_core::SymbolId;
 use lang_hir::{HirAssign, HirLit, HirMatchArm, HirParam};
-const ABI: &str = "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot";
+const ABI: &str = "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot 2project";
 
 struct Program<'a> {
     a: &'a Analysis,
@@ -12,6 +12,7 @@ struct Program<'a> {
     bodies: Vec<Vec<u8>>,
     code: Vec<u8>,
     locals: usize,
+    row_fields: HashMap<String, usize>,
 }
 impl Program<'_> {
     fn emit(&mut self, b: &[u8]) {
@@ -117,6 +118,13 @@ impl Program<'_> {
         Ok(())
     }
     fn field(&mut self, obj: &E, name: &str, raw: bool) -> Res<()> {
+        if let Some(&n) = self.row_fields.get(name) {
+            self.get(n);
+            if raw {
+                self.rt("unbox_int")
+            }
+            return Ok(());
+        }
         self.expr(obj)?;
         self.key(name);
         if let Some(T::Struct(def)) = type_of(obj).map(|id| self.a.types.data(id))
@@ -430,6 +438,113 @@ impl Program<'_> {
         self.code.push(26);
     }
 
+    // 仅对只读行投影。取址、遮蔽、字段写入或未知调用均保留普通迭代。
+    fn pure(&self, e: &E, row: &str, fields: &mut Vec<String>) -> bool {
+        match e {
+            E::Lit(_) => true,
+            E::LocalRef { name, .. } => name != row,
+            E::Binary { lhs, rhs, .. }
+            | E::AndThen { lhs, rhs, .. }
+            | E::OrElse { lhs, rhs, .. } => {
+                self.pure(lhs, row, fields) && self.pure(rhs, row, fields)
+            }
+            E::Unary { op, expr, .. } => *op != UnaryOp::Ref && self.pure(expr, row, fields),
+            E::Field { obj, name, .. }
+                if matches!(&**obj, E::LocalRef{name,..} if name == row)
+                    && matches!(
+                        type_of(obj).map(|id| self.a.types.data(id)),
+                        Some(T::Struct(_))
+                    )
+                    && matches!(type_of(e).map(|id| self.a.types.data(id)), Some(T::Int)) =>
+            {
+                if !fields.contains(name) {
+                    fields.push(name.clone())
+                }
+                true
+            }
+            E::Match {
+                scrutinee, arms, ..
+            } => {
+                self.pure(scrutinee, row, fields)
+                    && arms.iter().all(|a| {
+                        matches!(a.pat, HirPat::Lit { .. } | HirPat::Wild)
+                            && self.pure(&a.body, row, fields)
+                    })
+            }
+            E::Ctor { args, .. } => args.len() == 1 && self.pure(&args[0], row, fields),
+            E::Call {
+                builtin: Some(key),
+                args,
+                ..
+            } if key == "err" => args.len() == 1 && self.pure(&args[0], row, fields),
+            _ => false,
+        }
+    }
+    fn safe_rows(&self, body: &[S], row: &str, fields: &mut Vec<String>) -> bool {
+        body.iter().all(|s| match s {
+            S::If {
+                cond, then, els, ..
+            } => {
+                self.pure(cond, row, fields)
+                    && self.safe_rows(then, row, fields)
+                    && self.safe_rows(els, row, fields)
+            }
+            S::Assign(a) => {
+                matches!(&*a.target, E::LocalRef { .. })
+                    && matches!(
+                        type_of(&a.target).map(|id| self.a.types.data(id)),
+                        Some(T::Int)
+                    )
+                    && self.pure(&a.rhs, row, fields)
+            }
+            S::Let(l) => l.name != row && self.pure(&l.init, row, fields),
+            S::Return { val: Some(v), .. } => self.pure(v, row, fields),
+            S::Break { .. } | S::Continue { .. } => true,
+            _ => false,
+        })
+    }
+    fn project(&mut self, iter: &E, row: &str, body: &[S]) -> Res<bool> {
+        let mut fields = vec![];
+        if !matches!(
+            type_of(iter).map(|id| self.a.types.data(id)),
+            Some(T::Slice(_))
+        ) || !self.safe_rows(body, row, &mut fields)
+            || fields.is_empty()
+        {
+            return Ok(false);
+        }
+        self.key(&fields.join(","));
+        self.rt("project");
+        let ptr = self.save();
+        self.get(ptr);
+        self.get(ptr);
+        self.emit(&[40, 2, 0, 106]);
+        let limit = self.save();
+        self.loop_head();
+        self.get(ptr);
+        self.get(limit);
+        self.emit(&[70, 13, 1]);
+        for (n, name) in fields.into_iter().enumerate() {
+            self.get(ptr);
+            self.emit(&[40, 2]);
+            index(&mut self.code, (n + 1) * 4);
+            let local = self.save();
+            self.row_fields.insert(name, local);
+        }
+        self.get(ptr);
+        self.num(self.row_fields.len() * 4);
+        self.emit(&[106, 33]);
+        index(&mut self.code, ptr);
+        self.num(0);
+        self.rt("scope");
+        self.code.push(26);
+        self.block(body, 0)?;
+        self.row_fields.clear();
+        self.num(0);
+        self.rt("unscope");
+        self.emit(&[26, 12, 0, 11, 11]);
+        Ok(true)
+    }
     fn block(&mut self, stmts: &[S], d: usize) -> Res<()> {
         for s in stmts {
             match s {
@@ -487,6 +602,9 @@ impl Program<'_> {
                     ..
                 } => {
                     self.expr(iter)?;
+                    if self.project(iter, variable, body)? {
+                        continue;
+                    }
                     let mut guarded = false;
                     if let [S::Assign(a)] = body.as_slice()
                         && a.op == A::AddAssign
@@ -636,6 +754,7 @@ pub(super) fn generate(prog: &HirProg, a: &Analysis) -> Res<Vec<u8>> {
         bodies: vec![],
         code: vec![],
         locals: 0,
+        row_fields: HashMap::new(),
     };
     p.rt("reset");
     p.code.push(26);

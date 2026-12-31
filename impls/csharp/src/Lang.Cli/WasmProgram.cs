@@ -13,7 +13,7 @@ namespace Lang.Cli;
 // 用户函数用 call_indirect 调用，标准库的值与帧操作使用静态导入。
 internal sealed class WasmProgram(HirProg prog, Analysis analysis)
 {
-    private static readonly string[] Abi = "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot".Split(' ');
+    private static readonly string[] Abi = "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot 2project".Split(' ');
     private static readonly Dictionary<string, int> Ids = Abi.Select((key, i) => (key, i)).ToDictionary(t => t.key[1..], t => t.i);
     private readonly Bytes data = [];
     private readonly Dictionary<string, int> offsets = [];
@@ -130,8 +130,15 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
         foreach (var _ in m.Arms) code.Add(11);
     }
     private T? ExprType(E e) => HirFacts.TypeOf(e) is { } id ? analysis.Types.Data(id) : null;
+    private readonly Dictionary<string, int> rowFields = [];
     private void Field(E.Field f, bool raw)
     {
+        if (rowFields.TryGetValue(f.Name, out int local))
+        {
+            Get(local);
+            if (raw) Rt("unbox_int");
+            return;
+        }
         Expr(f.Obj);
         Key(f.Name);
         int pos = ExprType(f.Obj) is T.Struct s
@@ -418,6 +425,72 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
         code.Add(26);
     }
 
+    // 仅对只读行投影。遇到取址、遮蔽、字段写入或未知调用时保留普通迭代。
+    private bool Project(S.ForIn loop)
+    {
+        List<string> fields = [];
+        bool Pure(E? e)
+        {
+            if (e is E.Field { Obj: E.LocalRef local } f && local.Name == loop.Variable &&
+                ExprType(local) is T.Struct && ExprType(f) is T.Int)
+            {
+                if (!fields.Contains(f.Name)) fields.Add(f.Name);
+                return true;
+            }
+            return e switch
+            {
+                E.Lit => true,
+                E.Match m => Pure(m.Scrutinee) &&
+                    m.Arms.All(a => a.Pat is HirPat.Lit or HirPat.Wild && Pure(a.Body)),
+                E.LocalRef l => l.Name != loop.Variable,
+                E.Binary b => Pure(b.Lhs) && Pure(b.Rhs),
+                E.AndThen b => Pure(b.Lhs) && Pure(b.Rhs),
+                E.OrElse b => Pure(b.Lhs) && Pure(b.Rhs),
+                E.Unary u => u.Op != UnaryOp.Ref && Pure(u.Expr),
+                E.Ctor { Args: [var arg] } => Pure(arg),
+                E.Call { Builtin: "err", Args: [var arg] } => Pure(arg),
+                _ => false,
+            };
+        }
+        bool Safe(S s) => s switch
+        {
+            S.If b => Pure(b.Cond) && b.Then.All(Safe) && b.Els.All(Safe),
+            S.Assign a => a.Value.Target is E.LocalRef && ExprType(a.Value.Target) is T.Int && Pure(a.Value.Rhs),
+            S.Let l => l.Value.Name != loop.Variable && Pure(l.Value.Init),
+            S.Return r => Pure(r.Val),
+            S.Break or S.Continue => true,
+            _ => false,
+        };
+        if (ExprType(loop.Iter) is not T.Slice || !loop.Body.All(Safe) || fields.Count == 0) return false;
+        Key(string.Join(",", fields));
+        Rt("project");
+        int ptr = Save();
+        Get(ptr);
+        Get(ptr);
+        code.Emit(40, 2, 0, 106);
+        int limit = Save();
+        LoopHead();
+        Get(ptr);
+        Get(limit);
+        code.Emit(70, 13, 1);
+        foreach (string name in fields)
+        {
+            Get(ptr);
+            code.Emit(40, 2);
+            code.Index((rowFields.Count + 1) * 4);
+            rowFields[name] = Save();
+        }
+        Get(ptr);
+        Num(fields.Count * 4);
+        code.Emit(106);
+        code.Op(33, ptr);
+        Num(0); Rt("scope"); code.Add(26);
+        Block(loop.Body);
+        rowFields.Clear();
+        Num(0); Rt("unscope"); code.Add(26);
+        code.Emit(12, 0, 11, 11);
+        return true;
+    }
     private void Block(IReadOnlyList<S> body, int d = 0)
     {
         foreach (var s in body)
@@ -462,6 +535,7 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
                     continue;
                 case S.ForIn f:
                     Expr(f.Iter);
+                    if (Project(f)) continue;
                     string? accum = f.Body is [S.Assign
                     {
                         Value:

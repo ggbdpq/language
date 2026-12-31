@@ -1,0 +1,37 @@
+struct Entry {
+    price: int
+    qty: int
+    stock: int
+}
+
+fn total(rows: [Entry]): int {
+    var due = 0
+    for row in rows {
+        if row.qty > row.stock || row.price < 0 { continue }
+        if row.qty == 0 { break }
+        due += if row.price > 0 { row.price * row.qty + row.price } else { 0 }
+    }
+    return due
+}
+
+fn main() {
+    var rows: [Entry] = []
+    println(total(rows))
+    for i in 0..1024 {
+        push(rows, Entry{price: 2000000000 + i, qty: 1 + i % 8, stock: 6})
+    }
+    println(total(rows))
+    let alias = rows
+    alias[1].price = 7
+    alias[3].qty = 0
+    println(total(rows))
+    let other = [Entry{price: 8, qty: 2, stock: 4}, Entry{price: 4, qty: 3, stock: 7}]
+    println(total(other))
+    var sum = 0
+    for row in other {
+        sum += row.qty
+        row.qty += 1
+        sum += row.qty
+    }
+    println(sum, other[0].qty)
+}

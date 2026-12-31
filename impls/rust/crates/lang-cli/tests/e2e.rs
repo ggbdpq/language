@@ -318,6 +318,29 @@ fn build_writes_go_and_js_outputs_deterministically() {
 }
 
 #[test]
+fn build_long_row_expression() {
+    let td = TempDir::new("long-row");
+    let sum = vec!["row.n"; 120].join(" + ");
+    td.write(
+        "main.lang-go",
+        &format!(
+            "struct Row {{ n: int }}
+fn main() {{
+    let rows = [Row{{n: 2}}]
+    var total = 0
+    for row in rows {{ total += {sum} }}
+    println(total)
+}}
+"
+        ),
+    );
+    for target in ["wasm", "js"] {
+        let out = run_cli(&["build", target], td.path());
+        assert_eq!(code(&out), 0, "{target} {}", stderr(&out));
+    }
+}
+
+#[test]
 fn build_rejects_dirty_module() {
     let bad = TempDir::new("builddiag");
     bad.write("main.lang-go", "fn main() {\n    println(nope)\n}\n");

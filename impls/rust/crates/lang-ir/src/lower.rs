@@ -948,6 +948,31 @@ impl<'a> IrLowerer<'a> {
     /// 表达式下降：进入时栈必须干净（深度 0），返回时恰留 0/1 个值
     /// （1 ⇔ [`Self::expr_has_value`]）。
     fn expr(&mut self, f: &mut FnCtx, e: &HirExpr) -> Result<(), LowerError> {
+        // 二元运算链只保留临时槽和操作数，避免嵌套完整的分派栈帧。
+        match e {
+            HirExpr::Binary { op, lhs, rhs, .. } => {
+                let l = f.new_temp(None);
+                self.expr(f, lhs)?;
+                f.emit(Inst::LocalSet(l));
+                let r = f.new_temp(None);
+                self.expr(f, rhs)?;
+                f.emit(Inst::LocalSet(r));
+                f.emit(Inst::LocalGet(l));
+                f.emit(Inst::LocalGet(r));
+                f.emit(Inst::Binary(binop(*op)));
+            }
+            HirExpr::AndThen { lhs, rhs, .. } => {
+                self.short_circuit(f, lhs, rhs, false)?;
+            }
+            HirExpr::OrElse { lhs, rhs, .. } => {
+                self.short_circuit(f, lhs, rhs, true)?;
+            }
+            _ => return self.non_binary(f, e),
+        }
+        Ok(())
+    }
+
+    fn non_binary(&mut self, f: &mut FnCtx, e: &HirExpr) -> Result<(), LowerError> {
         match e {
             HirExpr::Lit(l) => {
                 self.emit_lit(f, l)?;
@@ -1110,22 +1135,8 @@ impl<'a> IrLowerer<'a> {
                     }));
                 }
             },
-            HirExpr::Binary { op, lhs, rhs, .. } => {
-                let l = f.new_temp(None);
-                self.expr(f, lhs)?;
-                f.emit(Inst::LocalSet(l));
-                let r = f.new_temp(None);
-                self.expr(f, rhs)?;
-                f.emit(Inst::LocalSet(r));
-                f.emit(Inst::LocalGet(l));
-                f.emit(Inst::LocalGet(r));
-                f.emit(Inst::Binary(binop(*op)));
-            }
-            HirExpr::AndThen { lhs, rhs, .. } => {
-                self.short_circuit(f, lhs, rhs, false)?;
-            }
-            HirExpr::OrElse { lhs, rhs, .. } => {
-                self.short_circuit(f, lhs, rhs, true)?;
+            HirExpr::Binary { .. } | HirExpr::AndThen { .. } | HirExpr::OrElse { .. } => {
+                unreachable!("二元表达式由 expr 单独处理")
             }
             HirExpr::Range { lo, hi, .. } => {
                 let l = f.new_temp(None);

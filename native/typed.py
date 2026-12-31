@@ -232,10 +232,13 @@ class Emitter:
                         count = s.iter.hi.i64 - s.iter.lo.i64
                         if (isinstance(call, I.Call) and call.builtin == "push"
                                 and isinstance(call.args[0], I.LocalGet)
-                                and call.args[0].typ.elem.kind in (TK.INT, TK.FLOAT)
+                                and call.args[0].typ.elem.kind in (TK.INT, TK.FLOAT, TK.STRUCT)
                                 and 0 < count <= 1048576):
                             arr = self.place(call.args[0])
-                            self.emit(f"{arr}->reserve({arr}->size()+{count});")
+                            elem = typ(call.args[0].typ.elem)
+                            # 整体预留仍限制为 8 MiB，避免宽结构体放大内存峰值。
+                            self.emit(f"if constexpr (sizeof({elem}) <= 8388608/{count}) "
+                                      f"{arr}->reserve({arr}->size()+{count});")
                     self.emit(f"for (Word {n}={lo}; {n}<{hi}; ++{n}) {{")
                 else:
                     require(s.iter.typ.kind == TK.SLICE)
@@ -297,7 +300,9 @@ class Emitter:
             return self.save(self.place(x))
         if isinstance(x, I.Field):
             field = "msg" if x.obj.typ.kind == TK.ERROR else ident(x.name)
-            return self.save(self.expr(x.obj) + "." + field)
+            # 在读取点只取字段，保留快照语义，让 LLVM 合并中间没有写入的重复读。
+            obj = self.place(x.obj) if isinstance(x.obj, I.LocalGet) else self.expr(x.obj)
+            return self.save(obj + "." + field)
         if isinstance(x, I.Unary):
             require(x.op in ("-", "!"))
             return self.save(x.op + self.expr(x.x))
