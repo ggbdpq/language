@@ -36,17 +36,25 @@ const RUN_CASES: u32 = 121;
 /// as value`——已由 A5 在第四波窗口内修复（langGoPush 改返回 any）。
 const REGISTERED_BLOCKERS: &[(&str, &str)] = &[];
 
+// 两个门禁检查同一份结果，避免并发重复构建、执行 121 个 Go 和 JS 程序。
+fn suite() -> &'static ConformanceReport {
+    static REPORT: std::sync::OnceLock<ConformanceReport> = std::sync::OnceLock::new();
+    REPORT.get_or_init(|| {
+        run_suite(&default_suite_root())
+            .unwrap_or_else(|f| panic!("套件扫描应零失败，实际 {} 条：{f:?}", f.len()))
+    })
+}
+
 #[test]
 fn full_suite_152x4_matrix() {
-    let report: ConformanceReport = run_suite(&default_suite_root())
-        .unwrap_or_else(|f| panic!("套件扫描应零失败，实际 {} 条：{f:?}", f.len()));
+    let report = suite();
 
     assert_eq!(report.cases.len(), TOTAL_CASES, "套件规模");
     assert!(
         report.is_fully_covered(),
         "每路由格数 = run case 数、check 列 = check case 数（防漏挂静默漏跑）"
     );
-    print_matrix(&report);
+    print_matrix(report);
 
     // —— 全绿硬断言（本 crate 适配层 + 已交付基线）——
     let ast = report.route_total(ROUTE_INTERP_AST);
@@ -120,8 +128,7 @@ fn full_suite_152x4_matrix() {
 /// L6 收官门禁（集成轮解禁 2026-09-25，B1–B3 清零）：四路 + check 全绿。
 #[test]
 fn strict_all_routes_green() {
-    let report = run_suite(&default_suite_root())
-        .unwrap_or_else(|f| panic!("套件扫描应零失败，实际 {} 条：{f:?}", f.len()));
+    let report = suite();
     let mut red: Vec<String> = Vec::new();
     for r in RUN_ROUTES {
         let c = report.route_total(r);
@@ -138,6 +145,9 @@ fn strict_all_routes_green() {
             "check: {}p/{}f（期望 31p/0f）",
             chk.passed, chk.failed
         ));
+    }
+    if !red.is_empty() {
+        print_matrix(report);
     }
     assert!(red.is_empty(), "strict 门禁未过：{}", red.join("; "));
 }
