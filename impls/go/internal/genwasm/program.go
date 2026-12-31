@@ -10,7 +10,7 @@ import (
 )
 
 // 所有用户函数为 () -> i32。函数表保存真实的 Wasm 函数，运行时只管理值和帧。
-const runtimeABI = "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum"
+const runtimeABI = "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2"
 
 type program struct {
 	ids                map[string]int
@@ -138,8 +138,7 @@ func (p *program) start(ip *ir.Prog) error {
 
 	p.key("main")
 	p.rt("get")
-	p.rt("list")
-	p.rt("enter")
+	p.rt("enter0")
 	p.invoke()
 	p.drop()
 	p.finish()
@@ -165,8 +164,7 @@ func (p *program) function(params []*ir.Local, body []ir.Stmt) {
 	for i, v := range params {
 		p.key(v.Name)
 		p.num(i)
-		p.rt("arg")
-		p.rt("define")
+		p.rt("param")
 		p.drop()
 	}
 
@@ -216,17 +214,34 @@ func (p *program) args(items []ir.Expr) {
 	}
 }
 
+// 至多两个参数直接走 Wasm 操作数栈。先保存前一个参数的值，再求后一个。
+func (p *program) arguments(kind string, args []ir.Expr) {
+	if len(args) > 2 {
+		p.args(args)
+		p.rt(kind)
+
+		return
+	}
+
+	for i, arg := range args {
+		p.expr(arg)
+
+		if i+1 < len(args) {
+			p.rt("snapshot")
+		}
+	}
+
+	p.rt(kind + strconv.Itoa(len(args)))
+}
+
 func (p *program) call(c *ir.Call) {
 	switch {
 	case c.Builtin != "":
 		p.key(c.Builtin)
-		p.args(c.Args)
-
-		p.rt("builtin")
+		p.arguments("builtin", c.Args)
 	case c.Method != nil:
 		p.key(c.Method.Name)
-		p.args(append([]ir.Expr{c.Recv}, c.Args...))
-		p.rt("method")
+		p.arguments("method", append([]ir.Expr{c.Recv}, c.Args...))
 		p.invoke()
 	default:
 		switch {
@@ -240,8 +255,7 @@ func (p *program) call(c *ir.Call) {
 			return
 		}
 
-		p.args(c.Args)
-		p.rt("enter")
+		p.arguments("enter", c.Args)
 		p.invoke()
 	}
 }
@@ -286,8 +300,7 @@ func (p *program) expr(e ir.Expr) {
 		p.call(v)
 	case *ir.Ctor:
 		p.key(v.Sym.Name)
-		p.args(v.Args)
-		p.rt("variant")
+		p.arguments("variant", v.Args)
 	case *ir.Try:
 		p.expr(v.X)
 		n := p.save()
@@ -577,8 +590,7 @@ func (p *program) stmt(s ir.Stmt, d int) {
 	case *ir.Spawn:
 		p.key(v.Fn.Name)
 		p.rt("get")
-		p.args(v.Args)
-		p.rt("enter")
+		p.arguments("enter", v.Args)
 		p.invoke()
 		p.drop()
 	case *ir.FnDef:

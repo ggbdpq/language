@@ -1123,6 +1123,9 @@ class Gen {
       }
       return this.emitBuiltinCall(x, bf);
     }
+    const callArgs = (args: string[]) => args.map((arg, i) =>
+      i + 1 < args.length && x.args[i]!.typ.kind === "struct" ? `langGoSnapshot(${arg})` : arg
+    ).join(", ");
     // 用户 fn
     if (x.fn !== undefined) {
       const fi = this.fns.get(x.fn);
@@ -1137,13 +1140,13 @@ class Gen {
         }
         return arg;
       });
-      return `${this.goName(fi)}(${args.join(", ")})`;
+      return `${this.goName(fi)}(${callArgs(args)})`;
     }
     // 方法
     if (x.method !== undefined) {
       const obj = this.expr(x.recv!);
       const args = x.args.map((a) => this.expr(a));
-      return `${obj}.${x.method.name}(${args.join(", ")})`;
+      return `langGoSnapshot(${obj}).${x.method.name}(${callArgs(args)})`;
     }
     // 函数值（含 fnlit 绑定：按注册的参数类型收窄实参）
     if (x.callee !== undefined && x.callee.kind === "local_get" && x.callee.local.sym !== undefined) {
@@ -1157,12 +1160,12 @@ class Gen {
           }
           return arg;
         });
-        return `${x.callee.local.name}(${args.join(", ")})`;
+        return `${x.callee.local.name}(${callArgs(args)})`;
       }
     }
     const callee = x.callee !== undefined ? this.expr(x.callee) : "";
     const args = x.args.map((a) => this.expr(a));
-    return `${callee}(${args.join(", ")})`;
+    return `${callee}(${callArgs(args)})`;
   }
 
   private emitBuiltinCall(x: IrCall, bf: string): string {

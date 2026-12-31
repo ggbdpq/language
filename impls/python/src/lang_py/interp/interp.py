@@ -720,6 +720,7 @@ class Interp:
             if isinstance(ov, StructVal):
                 cl = ov.def_.methods.get(fe.name)
                 if cl is not None:
+                    ov = copy_value(ov)
                     args = self.eval_args(x.args, env)
                     return self.call_method(cl, ov, args)
             # 字段存函数值的情况落到通用路径
@@ -749,7 +750,7 @@ class Interp:
         if len(args) != len(cl.decl.params):
             raise LangRuntimeError(f"{name} 需要 {len(cl.decl.params)} 个参数，得到 {len(args)} 个")
         fenv = Env(cl.env)
-        fenv.define(cl.decl.recv.name, copy_value(recv), False)
+        fenv.define(cl.decl.recv.name, recv, False)
         for p, a in zip(cl.decl.params, args):
             fenv.define(p.name, a, False)
         return self.run_body(cl, fenv)

@@ -493,8 +493,8 @@ export class Machine {
       return this.callBuiltin(x.builtin, args);
     }
     if (x.method !== undefined) {
-      const recv = this.eval(x.recv!, f);
-      const sv = asStruct(recv);
+      const sv = asStruct(this.eval(x.recv!, f));
+      const recv = copyValue(sv);
       const fn = this.methods.get(`${sv.def.name}.${x.method.name}`);
       if (fn === undefined) throw new RtError(`${sv.def.name} 没有方法 ${x.method.name}`);
       const args = this.evalArgs(x.args, f);
@@ -519,7 +519,7 @@ export class Machine {
   }
 
   private evalArgs(args: readonly IrExpr[], f: Frame): Val[] {
-    return args.map((a) => this.eval(a, f));
+    return args.map((a) => copyValue(this.eval(a, f)));
   }
 
   private callBuiltin(name: string, args: Val[]): Val {
@@ -540,10 +540,10 @@ export class Machine {
     if (fn.extern) throw new RtError("extern 函数仅转译可用");
     const f = new Frame(this.globals);
     if (fn.recv !== undefined) {
-      f.vars.set(fn.recv, { val: copyValue(recv ?? unit) });
+      f.vars.set(fn.recv, { val: recv ?? unit });
     }
     for (let i = 0; i < fn.params.length; i++) {
-      const v = i < args.length ? copyValue(args[i]!) : unit;
+      const v = i < args.length ? args[i]! : unit;
       f.vars.set(fn.params[i]!, { val: v });
     }
     return this.execBody(fn.body, f);
@@ -559,7 +559,7 @@ export class Machine {
         if (p !== undefined) f.vars.set(l, p);
       }
       for (let i = 0; i < fv.lit.params.length; i++) {
-        const v = i < args.length ? copyValue(args[i]!) : unit;
+        const v = i < args.length ? args[i]! : unit;
         f.vars.set(fv.lit.params[i]!, { val: v });
       }
       return this.execBody(fv.lit.body, f);

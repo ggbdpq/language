@@ -109,8 +109,9 @@ class Emitter:
         return n
 
     def signature(self, f):
-        require(not f.extern and f.recv is None)
-        args = ", ".join(typ(x.typ) + " " + self.name(x) for x in f.params)
+        require(not f.extern)
+        params = ([f.recv] if f.recv else []) + list(f.params)
+        args = ", ".join(typ(x.typ) + " " + self.name(x) for x in params)
         prefix = ""
         if f.type_params:
             prefix = "template<" + ",".join("class " + ident(t) for t in f.type_params) + "> "
@@ -348,8 +349,10 @@ class Emitter:
             self.emit(f'if (!{done}) die("no matching arm");')
             return result
         if isinstance(x, I.Call):
-            require(not x.recv and not x.callee)
-            args = [self.expr(a) for a in x.args]
+            require(not x.callee)
+            # 接收者先于显式参数求值，按值传给对应的静态方法。
+            args = [self.expr(x.recv)] if x.recv else []
+            args.extend(self.expr(a) for a in x.args)
             if x.builtin == "err":
                 return self.save("Error{" + args[0] + "}")
             if x.builtin == "len":
@@ -369,8 +372,9 @@ class Emitter:
                 if x.builtin == "println":
                     self.emit("std::putchar(10);")
                 return ""
-            require(x.fn in self.ids)
-            call = self.ids[x.fn] + "(" + ", ".join(args) + ")"
+            target = x.method or x.fn
+            require(target in self.ids)
+            call = self.ids[target] + "(" + ", ".join(args) + ")"
             if effect:
                 self.emit(call + ";")
                 return ""

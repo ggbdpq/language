@@ -1014,8 +1014,9 @@ export class Interp {
       if (ov.k === "struct") {
         const cl = ov.def.methods.get(fe.name);
         if (cl !== undefined) {
+          const receiver = copyValue(ov);
           const args = this.evalArgs(x.args, env);
-          return this.callMethod(cl, ov, args);
+          return this.callMethod(cl, receiver, args);
         }
       }
       // 字段存函数值的情况落到通用路径
@@ -1058,7 +1059,7 @@ export class Interp {
     if (cl.decl.recv === undefined) {
       throw new RtError(`${name} 不是方法`);
     }
-    const e = fenv.define(cl.decl.recv.name, copyValue(recv), false);
+    const e = fenv.define(cl.decl.recv.name, recv, false);
     if (e !== undefined) throw e;
     for (let i = 0; i < cl.decl.params.length; i++) {
       const e2 = fenv.define(cl.decl.params[i]!.name, args[i]!, false);

@@ -221,6 +221,7 @@ W lg_v_text(W ptr) {
 }
 W lg_v_copy(W id) { return copyValue(id); }
 W lg_v_cell(W value) { return make(Cell, copyValue(value)); }
+W lg_v_parameter(W value) { return make(Cell, value); }
 W lg_v_read(W cell) { return as(cell, Cell).n; }
 W lg_v_store(W cell, W value) { as(cell, Cell).n = copyValue(value); return 0; }
 W lg_v_ref(W cell) { return make(Ref, cell); }
@@ -230,12 +231,15 @@ W lg_v_closure(W code, W env, W arity) {
     val(id).end = arity;
     return id;
 }
-W lg_v_code(W id, W args) {
+W lg_v_code(W id, W arity) {
     Value &v = as(id, Closure);
-    if (size_t(v.end) != as(args, List).items.size()) fail("closure arity");
+    if (v.end != arity) fail("closure arity");
     return v.n;
 }
 W lg_v_env(W id) { return at(id, 0); }
+W lg_v_variant0(W name) { return variant(as(name, Text).text); }
+W lg_v_variant1(W name, W x) { return variant(as(name, Text).text, {x}); }
+W lg_v_variant2(W name, W x, W y) { return variant(as(name, Text).text, {x, y}); }
 W lg_v_variant(W name, W args) {
     return variant(as(name, Text).text, as(args, List).items);
 }
@@ -617,8 +621,8 @@ W lg_v_b_float(W args) {
     if (v.kind == Text) return real(parseReal(v.text));
     return real(double(number(at(args, 0))));
 }
-W lg_v_b_len(W args) {
-    auto &v = val(deref(at(args, 0)));
+W lg_v_length(W value) {
+    auto &v = val(deref(value));
     if (v.kind == Text)
         return make(Int, std::count_if(v.text.begin(), v.text.end(), [](char c) { return (c & 0xc0) != 0x80; }));
     if (v.kind == Range) return make(Int, v.end <= v.n ? 0 : W(uint64_t(v.end) - uint64_t(v.n)));

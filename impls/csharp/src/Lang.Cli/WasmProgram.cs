@@ -13,7 +13,7 @@ namespace Lang.Cli;
 // 用户函数用 call_indirect 调用，标准库的值与帧操作使用静态导入。
 internal sealed class WasmProgram(HirProg prog, Analysis analysis)
 {
-    private static readonly string[] Abi = "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum".Split(' ');
+    private static readonly string[] Abi = "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2".Split(' ');
     private static readonly Dictionary<string, int> Ids = Abi.Select((key, i) => (key, i)).ToDictionary(t => t.key[1..], t => t.i);
     private readonly Bytes data = [];
     private readonly Dictionary<string, int> offsets = [];
@@ -56,6 +56,21 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
             Expr(x);
             Rt("append");
         }
+    }
+    private void CallArgs(string kind, IReadOnlyList<E> args)
+    {
+        if (args.Count > 2)
+        {
+            Seq(args);
+            Rt(kind);
+            return;
+        }
+        for (int i = 0; i < args.Count; i++)
+        {
+            Expr(args[i]);
+            if (i + 1 < args.Count) Rt("snapshot");
+        }
+        Rt(kind + args.Count);
     }
     private void Bind(HirPat pat, int n)
     {
@@ -160,13 +175,11 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
                 break;
             case E.Ctor c:
                 Symbol(c.CtorSym);
-                Seq(c.Args);
-                Rt("variant");
+                CallArgs("variant", c.Args);
                 break;
             case E.Call { Builtin: { Length: > 0 } key } call:
                 Key(key);
-                Seq(call.Args);
-                Rt("builtin");
+                CallArgs("builtin", call.Args);
                 break;
             case E.Call call:
                 if (call.Callee != null) Expr(call.Callee);
@@ -175,14 +188,12 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
                     Symbol(call.Func);
                     Rt("get");
                 }
-                Seq(call.Args);
-                Rt("enter");
+                CallArgs("enter", call.Args);
                 Invoke();
                 break;
             case E.MethodCall m:
                 Symbol(m.Method);
-                Seq(m.Args.Prepend(m.Recv));
-                Rt("method");
+                CallArgs("method", [m.Recv, .. m.Args]);
                 Invoke();
                 break;
             case E.Try t:
@@ -447,8 +458,7 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
                 case S.Spawn spawn:
                     Symbol(spawn.Func);
                     Rt("get");
-                    Seq(spawn.Args);
-                    Rt("enter");
+                    CallArgs("enter", spawn.Args);
                     Invoke();
                     break;
                 case S.FnStmt fn:
@@ -480,8 +490,7 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
         {
             Key(p.Name);
             Num(i++);
-            Rt("arg");
-            Rt("define");
+            Rt("param");
             code.Add(26);
         }
         Block(body);
@@ -528,8 +537,7 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
         }
         Key("main");
         Rt("get");
-        Rt("list");
-        Rt("enter");
+        Rt("enter0");
         Invoke();
         code.Add(26);
         Finish();

@@ -807,6 +807,7 @@ func (m *Machine) evalCall(x *ir.Call, f *frame) (interp.Value, error) {
 			return nil, err
 		}
 
+		recv = interp.CopyValue(sv)
 		fn := m.methods[sv.Def.Name+"."+x.Method.Name]
 		if fn == nil {
 			return nil, fmt.Errorf("%s 没有方法 %s", sv.Def.Name, x.Method.Name)
@@ -874,7 +875,7 @@ func (m *Machine) evalArgs(args []ir.Expr, f *frame) ([]interp.Value, error) {
 			return nil, err
 		}
 
-		out[i] = v
+		out[i] = interp.CopyValue(v)
 	}
 
 	return out, nil
@@ -901,13 +902,13 @@ func (m *Machine) callFn(fn *ir.Fn, recv interp.Value, args []interp.Value) (int
 
 	f := newFrame(m.globals)
 	if fn.Recv != nil {
-		f.vars[fn.Recv] = new(interp.CopyValue(recv))
+		f.vars[fn.Recv] = new(recv)
 	}
 
 	for i, p := range fn.Params {
 		var v interp.Value = interp.UnitVal{}
 		if i < len(args) {
-			v = interp.CopyValue(args[i])
+			v = args[i]
 		}
 
 		f.vars[p] = new(v)
@@ -932,7 +933,7 @@ func (m *Machine) callFnVal(fv *irFnVal, args []interp.Value) (interp.Value, err
 		for i, p := range fv.lit.Params {
 			var v interp.Value = interp.UnitVal{}
 			if i < len(args) {
-				v = interp.CopyValue(args[i])
+				v = args[i]
 			}
 
 			f.vars[p] = new(v)

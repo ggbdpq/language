@@ -41,7 +41,7 @@ fn main() { println(divide(0)) }
 
 def probe(name, path):
     probes = [(PROGRAM, OUTPUT, None), (DIVIDE, None, None)]
-    for case in ("p0", "p1"):
+    for case in ("p0", "p1", "p2"):
         fixture = ROOT / "benchmarks" / case
         probes.append((
             (fixture / "main.lang-go").read_text(encoding="utf-8"),
@@ -51,8 +51,10 @@ def probe(name, path):
     for source, expected, case in probes:
         (path / "main.lang-go").write_text(source, encoding="utf-8")
         run([*COMMANDS[name], "build", "wasm"], path, check=True)
-        if case == "p1":
-            run([NODE, ROOT / "benchmarks/p1/branches.cjs", "out/main.wasm"], path, check=True)
+        if case in ("p1", "p2"):
+            run([NODE, ROOT / "benchmarks" / case / "branches.cjs", "out/main.wasm"], path, check=True)
+        if case == "p2":
+            verify(name, path)
         result = run([NODE, HERE / "run.cjs", "out/main.wasm"], path)
         if expected is not None:
             assert (result.returncode, result.stdout, result.stderr) == (

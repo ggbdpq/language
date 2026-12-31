@@ -1627,6 +1627,17 @@ func (g *gen) emitBinary(x *ir.Binary) (string, error) {
 	return l + " " + string(x.Op) + " " + r, nil
 }
 
+// 前序结构体实参要在后续调用修改原值前完成复制。
+func callArgs(nodes []ir.Expr, args []string) string {
+	for i, a := range nodes {
+		if t := a.Typ(); i+1 < len(nodes) && t != nil && t.Kind == types.KStruct {
+			args[i] = "langGoSnapshot(" + args[i] + ")"
+		}
+	}
+
+	return strings.Join(args, ", ")
+}
+
 // emitCall 用户 fn / 内建 / 函数值.
 func (g *gen) emitCall(x *ir.Call) (string, error) {
 	// 内建
@@ -1681,7 +1692,7 @@ func (g *gen) emitCall(x *ir.Call) (string, error) {
 			args = append(args, arg)
 		}
 
-		return g.goName(fi) + "(" + strings.Join(args, ", ") + ")", nil
+		return g.goName(fi) + "(" + callArgs(x.Args, args) + ")", nil
 	}
 	// 方法
 	if x.Method != nil {
@@ -1701,7 +1712,7 @@ func (g *gen) emitCall(x *ir.Call) (string, error) {
 			args = append(args, arg)
 		}
 
-		return obj + "." + x.Method.Name + "(" + strings.Join(args, ", ") + ")", nil
+		return "langGoSnapshot(" + obj + ")." + x.Method.Name + "(" + callArgs(x.Args, args) + ")", nil
 	}
 	// 函数值（含 fnlit 绑定：按注册的参数类型收窄实参）
 	if lg, ok := x.Callee.(*ir.LocalGet); ok && lg.Local.Sym != nil {
@@ -1721,7 +1732,7 @@ func (g *gen) emitCall(x *ir.Call) (string, error) {
 				args = append(args, arg)
 			}
 
-			return lg.Local.Name + "(" + strings.Join(args, ", ") + ")", nil
+			return lg.Local.Name + "(" + callArgs(x.Args, args) + ")", nil
 		}
 	}
 
@@ -1741,7 +1752,7 @@ func (g *gen) emitCall(x *ir.Call) (string, error) {
 		args = append(args, arg)
 	}
 
-	return callee + "(" + strings.Join(args, ", ") + ")", nil
+	return callee + "(" + callArgs(x.Args, args) + ")", nil
 }
 
 func (g *gen) emitBuiltinCall(x *ir.Call, name, bf string) (string, error) {

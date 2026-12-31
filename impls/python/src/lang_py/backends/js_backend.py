@@ -122,8 +122,6 @@ class JsGen:
         self.buf.append(f"async function {self.fn_name(f)}({', '.join(ps)}) {{\n")
         # 值语义：参数进入函数体即拷贝
         self.indent = 1
-        if f.recv is not None:
-            self.buf.append(f"  {f.recv.name} = langGoCopy({f.recv.name});\n")
         for p in f.params:
             self.buf.append(f"  {p.name} = langGoCopy({p.name});\n")
         self.emit_body(f.body)
@@ -552,7 +550,7 @@ class JsGen:
             if fi is None:
                 raise self.err(f"内部错误：方法未注册 {x.method.name}")
             args = [f"langGoCopy({self.expr(a)})" for a in x.args]
-            return f"await {self.fn_name(fi)}({obj}, {', '.join(args)})"
+            return f"await {self.fn_name(fi)}(langGoCopy({obj}), {', '.join(args)})"
         if x.fn is not None:
             fi = self.fns.get(x.fn.id)
             if fi is None:

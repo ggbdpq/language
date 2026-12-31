@@ -780,6 +780,9 @@ func langGoSlice(obj, lo, hi any) any {
 	panic("该类型不可切片")
 }
 
+// Go 对普通变量的读取可能晚于后续调用，用值参数固定结构体的求值顺序。
+func langGoSnapshot[T any](v T) T { return v }
+
 func langGoTo[T any](v any) T { return v.(T) }
 
 // ———— 标准库委托：json / http（镜像解释器 stdlib.go，等价测试锁定） ————

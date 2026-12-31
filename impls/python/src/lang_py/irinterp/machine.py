@@ -179,7 +179,7 @@ class Machine:
             raise SignalContinue()
         elif isinstance(st, I.Spawn):
             # TASK-SPAWN-002 同步确定子集：实参就地求值后同步执行完
-            args = [self.eval(a, f) for a in st.args]
+            args = [copy_value(self.eval(a, f)) for a in st.args]
             fn = self.fns.get(st.fn.name) if st.fn is not None else None
             if fn is None:
                 raise LangRuntimeError(f"go 的目标未注册: {st.fn.name if st.fn else '?'}")
@@ -309,7 +309,7 @@ class Machine:
         if isinstance(e, I.BuiltinGet):
             return _BuiltinVal(e.name)
         if isinstance(e, I.Ctor):
-            args = [self.eval(a, f) for a in e.args]
+            args = [copy_value(self.eval(a, f)) for a in e.args]
             ci = self.ctors.get(e.sym.name)
             if ci is None:
                 raise LangRuntimeError(f"未知构造器 {e.sym.name}")
@@ -421,19 +421,19 @@ class Machine:
     # ———— 调用 ————
     def _eval_call(self, x: I.Call, f: _Frame):
         if x.builtin:
-            args = [self.eval(a, f) for a in x.args]
+            args = [copy_value(self.eval(a, f)) for a in x.args]
             return self._call_builtin(x.builtin, args)
         if x.method is not None:
-            recv = _deref(self.eval(x.recv, f))
+            recv = copy_value(_deref(self.eval(x.recv, f)))
             if not isinstance(recv, StructVal):
                 raise LangRuntimeError("该值不是 struct")
             fn = self.methods.get(f"{recv.def_.name}.{x.method.name}")
             if fn is None:
                 raise LangRuntimeError(f"{recv.def_.name} 没有方法 {x.method.name}")
-            args = [self.eval(a, f) for a in x.args]
+            args = [copy_value(self.eval(a, f)) for a in x.args]
             return self.call_fn(fn, recv, args)
         if x.fn is not None:
-            args = [self.eval(a, f) for a in x.args]
+            args = [copy_value(self.eval(a, f)) for a in x.args]
             fn = self.fns.get(x.fn.name)
             if fn is None:
                 nested = f.lookup_fn(x.fn.name)
@@ -442,7 +442,7 @@ class Machine:
                 raise LangRuntimeError(f"未注册函数 {x.fn.name}")
             return self.call_fn(fn, None, args)
         cv = self.eval(x.callee, f)
-        args = [self.eval(a, f) for a in x.args]
+        args = [copy_value(self.eval(a, f)) for a in x.args]
         if isinstance(cv, _FnVal):
             return self._call_fn_val(cv, args)
         if isinstance(cv, _BuiltinVal):
@@ -466,10 +466,10 @@ class Machine:
             raise LangRuntimeError("extern 函数仅转译可用")
         f = _Frame(self.globals)
         if fn.recv is not None:
-            f.vars[id(fn.recv)] = [copy_value(recv)]
+            f.vars[id(fn.recv)] = [recv]
         for i, p in enumerate(fn.params):
             v = args[i] if i < len(args) else UNIT
-            f.vars[id(p)] = [copy_value(v)]
+            f.vars[id(p)] = [v]
         return self._exec_body(fn.body, f)
 
     def _call_fn_val(self, fv: _FnVal, args: list):
@@ -484,7 +484,7 @@ class Machine:
                     f.vars[id(l)] = p
             for i, p in enumerate(fv.lit.params):
                 v = args[i] if i < len(args) else UNIT
-                f.vars[id(p)] = [copy_value(v)]
+                f.vars[id(p)] = [v]
             return self._exec_body(fv.lit.body, f)
         raise LangRuntimeError("空函数值不可调用")
 

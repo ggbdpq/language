@@ -2,7 +2,7 @@
 import type { IrExpr, IrStmt, IrProg, IrPat, IrLocal } from "../ir/model.js";
 import { leb, blob } from "./wasm.js";
 const abi =
-  "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum".split(
+  "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2".split(
     " ",
   );
 const ids = new Map(abi.map((a, i) => [a.slice(1), i]));
@@ -51,6 +51,18 @@ export function executable(prog: IrProg): Uint8Array {
       rt("append");
     }
   }
+  function callArgs(kind: string, args: readonly IrExpr[]) {
+    if (args.length > 2) {
+      seq(args);
+      rt(kind);
+      return;
+    }
+    args.forEach((arg, i) => {
+      expr(arg);
+      if (i + 1 < args.length) rt("snapshot");
+    });
+    rt(kind + args.length);
+  }
   function bind(p: IrPat, n: number) {
     if (p.kind === "bind_pat") {
       key(p.name);
@@ -96,18 +108,15 @@ export function executable(prog: IrProg): Uint8Array {
         break;
       case "ctor":
         key(e.sym!.name);
-        seq(e.args);
-        rt("variant");
+        callArgs("variant", e.args);
         break;
       case "call":
         if (e.builtin) {
           key(e.builtin);
-          seq(e.args);
-          rt("builtin");
+          callArgs("builtin", e.args);
         } else if (e.method) {
           key(e.method.name);
-          seq([e.recv!, ...e.args]);
-          rt("method");
+          callArgs("method", [e.recv!, ...e.args]);
           invoke();
         } else {
           if (e.callee) expr(e.callee);
@@ -115,8 +124,7 @@ export function executable(prog: IrProg): Uint8Array {
             key(e.fn!.name);
             rt("get");
           }
-          seq(e.args);
-          rt("enter");
+          callArgs("enter", e.args);
           invoke();
         }
         break;
@@ -369,8 +377,7 @@ export function executable(prog: IrProg): Uint8Array {
         case "spawn":
           key(s.fn!.name);
           rt("get");
-          seq(s.args);
-          rt("enter");
+          callArgs("enter", s.args);
           invoke();
           break;
         case "fn_def":
@@ -393,8 +400,7 @@ export function executable(prog: IrProg): Uint8Array {
     params.forEach((v, i) => {
       key(v.name);
       num(i);
-      rt("arg");
-      rt("define");
+      rt("param");
       c.push(26);
     });
     block(stmts);
@@ -416,8 +422,7 @@ export function executable(prog: IrProg): Uint8Array {
   block(prog.globals);
   key("main");
   rt("get");
-  rt("list");
-  rt("enter");
+  rt("enter0");
   invoke();
   c.push(26);
   finish();

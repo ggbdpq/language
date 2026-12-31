@@ -116,9 +116,6 @@ class JsGen {
     this.w(`async function ${this.fnName(f)}(${ps.join(", ")}) {`);
     // 值语义：参数进入函数体即拷贝
     this.indent = 1;
-    if (f.recv !== undefined) {
-      this.w(`  ${f.recv.name} = langGoCopy(${f.recv.name});`);
-    }
     for (const p of f.params) {
       this.w(`  ${p.name} = langGoCopy(${p.name});`);
     }
@@ -698,7 +695,7 @@ class JsGen {
         throw new JsError(`内部错误：方法未注册 ${x.method.name}`);
       }
       const args = x.args.map((a) => `langGoCopy(${this.expr(a)})`);
-      return `await ${this.fnName(fi)}(${obj}, ${args.join(", ")})`;
+      return `await ${this.fnName(fi)}(langGoCopy(${obj}), ${args.join(", ")})`;
     }
     // 用户 fn
     if (x.fn !== undefined) {

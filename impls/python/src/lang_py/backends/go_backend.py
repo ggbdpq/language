@@ -840,6 +840,13 @@ class GoGen:
             if bf is None:
                 raise self.err(f"未知内建 {x.builtin}")
             return self.emit_builtin_call(x, bf)
+
+        def call_args(args):
+            for i, node in enumerate(x.args[:-1]):
+                if node.typ is not None and node.typ.kind == TK.STRUCT:
+                    args[i] = f"langGoSnapshot({args[i]})"
+            return ", ".join(args)
+
         if x.fn is not None:
             fi = self.fns.get(x.fn.id)
             if fi is None:
@@ -851,11 +858,11 @@ class GoGen:
                 if i < len(fi.params):
                     arg = self.wrap_arg(fi.params[i].typ, a, arg)
                 args.append(arg)
-            return f"{self.go_name(fi)}({', '.join(args)})"
+            return f"{self.go_name(fi)}({call_args(args)})"
         if x.method is not None:
             obj = self.expr(x.recv)
             args = [self.expr(a) for a in x.args]
-            return f"{obj}.{x.method.name}({', '.join(args)})"
+            return f"langGoSnapshot({obj}).{x.method.name}({call_args(args)})"
         # 函数值（含 fnlit 绑定：按注册的参数类型收窄实参）
         if isinstance(x.callee, I.LocalGet) and x.callee.local.sym is not None:
             fi = self.fns.get(x.callee.local.sym.id)
@@ -866,10 +873,10 @@ class GoGen:
                     if i < len(fi.params):
                         arg = self.wrap_arg(fi.params[i].typ, a, arg)
                     args.append(arg)
-                return f"{x.callee.local.name}({', '.join(args)})"
+                return f"{x.callee.local.name}({call_args(args)})"
         callee = self.expr(x.callee)
         args = [self.expr(a) for a in x.args]
-        return f"{callee}({', '.join(args)})"
+        return f"{callee}({call_args(args)})"
 
     def emit_builtin_call(self, x: I.Call, bf: str) -> str:
         if bf == "langGoAssert":

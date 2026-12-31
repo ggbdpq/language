@@ -74,21 +74,17 @@ impl V {
     }
 }
 
-#[derive(Default)]
-struct Frame {
-    vars: Env,
-    args: Vec<Id>,
-    scopes: Vec<Env>,
+enum Args {
+    Inline(Id, Id),
+    List(Id),
 }
-impl Frame {
-    // 普通分支只压入空作用域。只有创建闭包时才需要保存当前可见的全部绑定。
-    fn capture(&self) -> Env {
-        let mut vars = self.vars.clone();
-        for scope in &self.scopes {
-            vars.extend(scope.clone());
-        }
-        vars
-    }
+
+// 帧和块只记录起点，退出时截断。闭包独立持有捕获的 cell，无需复制整张表。
+struct Frame {
+    callee: Id,
+    base: usize,
+    scope_base: usize,
+    args: Args,
 }
 
 #[derive(Default)]
@@ -97,8 +93,10 @@ struct Store {
     next_gc: usize,
     last_base: Id,
     field_slots: [usize; 32],
-    globals: BTreeMap<String, Id>,
-    frame: Frame,
+    globals: Env,
+    methods: BTreeMap<String, BTreeMap<String, Id>>,
+    bindings: Pairs,
+    scopes: Vec<usize>,
     stack: Vec<Frame>,
     out: String,
 }
@@ -468,45 +466,77 @@ impl Store {
         };
         self.newval(result)
     }
-    fn lookup(&self, key: Id) -> Id {
-        *self
-            .frame
-            .scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(&key))
-            .or_else(|| self.frame.vars.get(&key))
-            .or_else(|| self.globals.get(name(&key)))
-            .unwrap_or_else(|| panic!("unknown binding"))
+    fn captures(&self, frame: &Frame) -> &Env {
+        let Fn(_, vars) = self.val(frame.callee) else {
+            unreachable!()
+        };
+        vars
     }
-    fn bind(&mut self, key: Id, x: Id) -> Id {
-        let x = self.copy(x);
+    fn capture(&self) -> Env {
+        let Some(frame) = self.stack.last() else {
+            return Env::new();
+        };
+        let mut env = self.captures(frame).clone();
+        env.extend(self.bindings[frame.base..].iter().copied());
+        env
+    }
+    fn lookup(&self, key: Id) -> Id {
+        if let Some(frame) = self.stack.last() {
+            // 只搜索当前帧。倒序保留同名变量的词法遮蔽。
+            if let Some(&(_, id)) = self.bindings[frame.base..]
+                .iter()
+                .rev()
+                .find(|(k, _)| *k == key)
+            {
+                return id;
+            }
+            if let Some(&id) = self.captures(frame).get(&key) {
+                return id;
+            }
+        }
+        self.globals[&key]
+    }
+    fn bind_owned(&mut self, key: Id, x: Id) -> Id {
         let cell = self.newval(Ref(x));
         if self.stack.is_empty() {
-            self.globals.insert(name(&key).to_owned(), cell);
+            self.globals.insert(key, cell);
+            if let Some((tag, method)) = name(&key).rsplit_once('.') {
+                self.methods
+                    .entry(tag.to_owned())
+                    .or_default()
+                    .insert(method.to_owned(), cell);
+            }
         } else {
-            self.frame
-                .scopes
-                .last_mut()
-                .unwrap_or(&mut self.frame.vars)
-                .insert(key, cell);
+            self.bindings.push((key, cell));
         }
         x
     }
     fn read(&self, key: Id) -> Id {
         self.deref(self.lookup(key))
     }
-    fn enter_call(&mut self, f: Id, args: Id) -> Id {
-        let Fn(index, vars) = self.val(f).clone() else {
+    fn argument(&self, i: Id) -> Id {
+        match self.stack.last().unwrap().args {
+            Args::Inline(x, y) => [x, y][i as usize],
+            Args::List(a) => self.items(a)[i as usize],
+        }
+    }
+    fn enter_call(&mut self, callee: Id, args: Args) -> Id {
+        let Fn(index, _) = *self.val(callee) else {
             panic!("not a function")
         };
-        let frame = Frame {
-            vars,
-            args: self.items(args).to_vec(),
-            scopes: vec![],
-        };
-        self.stack.push(std::mem::replace(&mut self.frame, frame));
+        self.stack.push(Frame {
+            callee,
+            base: self.bindings.len(),
+            scope_base: self.scopes.len(),
+            args,
+        });
         index
+    }
+    fn method_id(&self, p: Id, receiver: Id) -> Id {
+        let Rec(tag, _) = self.val(self.deref(receiver)) else {
+            panic!("bad receiver")
+        };
+        self.deref(self.methods[tag.as_ref()][name(&p)])
     }
     fn key(&self, k: Id) -> Key {
         match &*self.scalar(k) {
@@ -596,8 +626,7 @@ impl Store {
         i
     }
 
-    fn builtin_call(&mut self, key: &str, args: Id) -> Id {
-        let a = self.items(args).to_vec();
+    fn builtin_call(&mut self, key: &str, a: &[Id]) -> Id {
         let x = a.first().copied().unwrap_or(0);
         let v = match key {
             "print" | "println" => {
@@ -759,9 +788,16 @@ export!(
 );
 export!(reference(p) | s | s.lookup(p));
 export!(get(p) | s | s.read(p));
-export!(arg(i) | s | s.frame.args[i as usize]);
-export!(closure(i) | s | s.newval(Fn(i, s.frame.capture())));
-export!(define(p, x) | s | s.bind(p, x));
+export!(arg(i) | s | s.argument(i));
+export!(closure(i) | s | s.newval(Fn(i, s.capture())));
+export!(
+    define(p, x) | s | {
+        let x = s.copy(x);
+        s.bind_owned(p, x)
+    }
+);
+export!(param(p, i) | s | s.bind_owned(p, s.argument(i)));
+export!(snapshot(x) | s | s.copy(x));
 export!(
     assign(p, x) | s | {
         let k = s.lookup(p);
@@ -772,13 +808,13 @@ export!(
 );
 export!(
     scope(x) | s | {
-        s.frame.scopes.push(Env::new());
+        s.scopes.push(s.bindings.len());
         x
     }
 );
 export!(
     unscope(x) | s | {
-        s.frame.scopes.pop().unwrap();
+        s.bindings.truncate(s.scopes.pop().unwrap());
         x
     }
 );
@@ -823,6 +859,19 @@ export!(
     }
 );
 export!(variant(p, a) | s | s.newval(Enum(name(&p).to_owned(), s.items(a).to_vec())));
+export!(variant0(p) | s | s.newval(Enum(name(&p).to_owned(), vec![])));
+export!(
+    variant1(p, x) | s | {
+        let x = s.copy(x);
+        s.newval(Enum(name(&p).to_owned(), vec![x]))
+    }
+);
+export!(
+    variant2(p, x, y) | s | {
+        let y = s.copy(y);
+        s.newval(Enum(name(&p).to_owned(), vec![x, y]))
+    }
+);
 export!(tag(i, p) | s | matches!(s.val(i),Enum(t,_) if t==name(&p)) as Id);
 export!(payload(i, k) | s | s.items(i)[k as usize]);
 export!(failed(i) | s | matches!(s.val(i),Enum(t,_) if t=="Err"||t=="None") as Id);
@@ -903,20 +952,55 @@ export!(
         }
     }
 );
-export!(builtin(p, a) | s | s.builtin_call(name(&p), a));
-export!(enter(f, a) | s | s.enter_call(f, a));
+export!(
+    builtin(p, a) | s | {
+        let args = s.items(a).to_vec();
+        s.builtin_call(name(&p), &args)
+    }
+);
+export!(builtin0(p) | s | s.builtin_call(name(&p), &[]));
+export!(builtin1(p, x) | s | s.builtin_call(name(&p), &[x]));
+export!(builtin2(p, x, y) | s | s.builtin_call(name(&p), &[x, y]));
+export!(enter(f, a) | s | s.enter_call(f, Args::List(a)));
 export!(
     method(p, a) | s | {
-        let Rec(tag, _) = s.val(s.deref(s.items(a)[0])) else {
-            panic!("bad receiver")
-        };
-        let cell = s.globals[&format!("{tag}.{}", name(&p))];
-        s.enter_call(s.deref(cell), a)
+        let f = s.method_id(p, s.items(a)[0]);
+        s.enter_call(f, Args::List(a))
+    }
+);
+// 二参调用的第一个实参已由生成器在求值第二个之前快照。最后一个在此复制。
+export!(enter0(f) | s | s.enter_call(f, Args::Inline(0, 0)));
+export!(
+    enter1(f, x) | s | {
+        let x = s.copy(x);
+        s.enter_call(f, Args::Inline(x, 0))
+    }
+);
+export!(
+    enter2(f, x, y) | s | {
+        let y = s.copy(y);
+        s.enter_call(f, Args::Inline(x, y))
+    }
+);
+export!(
+    method1(p, x) | s | {
+        let f = s.method_id(p, x);
+        let x = s.copy(x);
+        s.enter_call(f, Args::Inline(x, 0))
+    }
+);
+export!(
+    method2(p, x, y) | s | {
+        let f = s.method_id(p, x);
+        let y = s.copy(y);
+        s.enter_call(f, Args::Inline(x, y))
     }
 );
 export!(
     leave(x) | s | {
-        s.frame = s.stack.pop().unwrap();
+        let frame = s.stack.pop().unwrap();
+        s.bindings.truncate(frame.base);
+        s.scopes.truncate(frame.scope_base);
         x
     }
 );

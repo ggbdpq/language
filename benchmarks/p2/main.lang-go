@@ -1,0 +1,57 @@
+enum Price {
+    Empty
+    One(int)
+    Two(int, int)
+    Three(int, int, int)
+}
+
+fn value(p: Price): int {
+    return match p {
+        Empty => 0
+        One(a) => a
+        Two(a, b) => a + b
+        Three(a, b, c) => a + b + c
+    }
+}
+
+struct Item {
+    price: int
+}
+
+var item = Item{price: 10}
+
+fn bump(): int {
+    item.price += 1
+    return 1
+}
+
+fn (x Item).amount(qty: int): int => x.price * qty
+fn (x Item).unit(): int => x.price
+fn (x Item).net(qty: int, off: int): int => x.price * qty - off
+fn pair(x: Item, n: int): int => x.price + n
+fn triple(a: int, b: int, c: int): int => a + b + c
+
+fn remember(n: int): fn(int): int {
+    var total = n
+    return fn(step: int): int {
+        total += step
+        if total > 0 { return total }
+        return 0
+    }
+}
+
+fn main() {
+    println(pair(item, bump()), item.price)
+    println(item.amount(bump()), item.unit(), item.net(2, 3))
+    let add = remember(1)
+    let other = remember(10)
+    let sum = triple
+    println(sum(add(1), other(2), add(3)), add(1))
+    var total = 0
+    for i in 0..5000 {
+        if i % 2 == 1 { continue }
+        total += add(1)
+    }
+    println(total, other(1))
+    println(value(Empty), value(One(2)), value(Two(3, 4)), value(Three(5, 6, 7)))
+}

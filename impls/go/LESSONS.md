@@ -38,3 +38,9 @@
 - 规则：格式类别交付后运行增量 lint；若触达行使既有告警成为新增，按相应类别单独处理。
 - 为什么：增量门禁按修改行判断，注释句号和 type 分组布局也会把旧 exported 告警暴露为新增。
 - 证据：`internal/graph/graph.go`、`internal/hir/hir.go`、`internal/interp/value.go` 等；`golangci-lint run --new-from-rev=630905f ./...` 曾报告本次修改行的 13 项 revive，独立补齐声明注释后归零。
+
+## 实参求值时固定结构体的值（2026-12-31，Seen 1×）
+
+- 规则：先求值并复制接收者，再依次求值和复制实参。数组仍保持共享。
+- 原因：等到函数体入口才复制时，后续实参可能已经修改原值。生成 Go 时普通变量读取也可能晚于函数调用。
+- 证据：`benchmarks/p2/main.lang-go` 中 `pair(item, bump())` 的旧 IR 和 Go 路径返回 12，旧 AST 的 `item.amount(bump())` 同样返回 12，两处都应为 11。用 `python runtime/wasm/test_cli.py` 检查五路输出。

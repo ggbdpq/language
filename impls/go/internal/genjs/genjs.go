@@ -150,10 +150,6 @@ func (g *jsgen) emitFunc(f *ir.Fn) error {
 	fmt.Fprintf(&g.buf, "async function %s(%s) {\n", g.fnName(f), strings.Join(ps, ", "))
 	// 值语义：参数进入函数体即拷贝
 	g.indent = 1
-	if f.Recv != nil {
-		fmt.Fprintf(&g.buf, "  %s = langGoCopy(%s);\n", f.Recv.Name, f.Recv.Name)
-	}
-
 	for _, p := range f.Params {
 		fmt.Fprintf(&g.buf, "  %s = langGoCopy(%s);\n", p.Name, p.Name)
 	}
@@ -1168,7 +1164,7 @@ func (g *jsgen) emitCall(x *ir.Call) (string, error) {
 			args = append(args, "langGoCopy("+arg+")")
 		}
 
-		return "await " + g.fnName(fi) + "(" + obj + ", " + strings.Join(args, ", ") + ")", nil
+		return "await " + g.fnName(fi) + "(langGoCopy(" + obj + "), " + strings.Join(args, ", ") + ")", nil
 	}
 	// 用户 fn
 	if x.Fn != nil {

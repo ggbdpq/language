@@ -3,7 +3,7 @@
 from ..ir import nodes as ir
 from .wasm import leb, blob
 
-ABI = "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum".split()
+ABI = "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2".split()
 IDS = {entry[1:]: i for i, entry in enumerate(ABI)}
 
 
@@ -52,15 +52,24 @@ def executable(prog: ir.Prog) -> bytes:
             expr(item)
             rt("append")
 
+    def arguments(kind, args):
+        if len(args) > 2:
+            seq(args)
+            rt(kind)
+            return
+        for i, arg in enumerate(args):
+            expr(arg)
+            if i + 1 < len(args):
+                rt("snapshot")
+        rt(kind + str(len(args)))
+
     def call(e):
         if e.builtin:
             key(e.builtin)
-            seq(e.args)
-            rt("builtin")
+            arguments("builtin", e.args)
         elif e.method:
             key(e.method.name)
-            seq([e.recv, *e.args])
-            rt("method")
+            arguments("method", [e.recv, *e.args])
             invoke()
         else:
             if e.callee:
@@ -68,8 +77,7 @@ def executable(prog: ir.Prog) -> bytes:
             else:
                 key(e.fn.name)
                 rt("get")
-            seq(e.args)
-            rt("enter")
+            arguments("enter", e.args)
             invoke()
 
     def bind(p, n):
@@ -142,8 +150,7 @@ def executable(prog: ir.Prog) -> bytes:
             call(e)
         elif isinstance(e, ir.Ctor):
             key(e.sym.name)
-            seq(e.args)
-            rt("variant")
+            arguments("variant", e.args)
         elif isinstance(e, ir.Try):
             expr(e.x)
             n = save()
@@ -352,8 +359,7 @@ def executable(prog: ir.Prog) -> bytes:
             elif isinstance(s, ir.Spawn):
                 key(s.fn.name)
                 rt("get")
-                seq(s.args)
-                rt("enter")
+                arguments("enter", s.args)
                 invoke()
             elif isinstance(s, ir.FnDef):
                 key(s.fn.name)
@@ -381,8 +387,7 @@ def executable(prog: ir.Prog) -> bytes:
         for i, p in enumerate(params):
             key(p.name)
             num(i)
-            rt("arg")
-            rt("define")
+            rt("param")
             emit(26)
         block(stmts)
         finish()
@@ -402,8 +407,7 @@ def executable(prog: ir.Prog) -> bytes:
     block(prog.globals)
     key("main")
     rt("get")
-    rt("list")
-    rt("enter")
+    rt("enter0")
     invoke()
     emit(26)
     finish()

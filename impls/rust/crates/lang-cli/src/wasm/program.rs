@@ -2,7 +2,7 @@
 use super::*;
 use lang_core::SymbolId;
 use lang_hir::{HirAssign, HirLit, HirMatchArm, HirParam};
-const ABI: &str = "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum";
+const ABI: &str = "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2";
 
 struct Program<'a> {
     a: &'a Analysis,
@@ -136,6 +136,26 @@ impl Program<'_> {
             }
         }
     }
+    fn call_args(&mut self, kind: &str, recv: Option<&E>, args: &[E]) -> Res<()> {
+        let n = args.len() + usize::from(recv.is_some());
+        if n > 2 {
+            self.rt("list");
+        }
+        for (i, x) in recv.into_iter().chain(args).enumerate() {
+            self.expr(x)?;
+            if n > 2 {
+                self.rt("append");
+            } else if i + 1 < n {
+                self.rt("snapshot");
+            }
+        }
+        if n > 2 {
+            self.rt(kind);
+        } else {
+            self.rt(&format!("{kind}{n}"));
+        }
+        Ok(())
+    }
     fn expr(&mut self, e: &E) -> Res<()> {
         match e {
             E::Lit(l) => self.literal(l),
@@ -146,8 +166,7 @@ impl Program<'_> {
             E::FnLit { params, body, .. } => self.function(None, params, body)?,
             E::Ctor { ctor_sym, args, .. } => {
                 self.sym(*ctor_sym)?;
-                self.seq(args)?;
-                self.rt("variant")
+                self.call_args("variant", None, args)?
             }
             E::Call {
                 builtin: Some(k),
@@ -155,8 +174,7 @@ impl Program<'_> {
                 ..
             } => {
                 self.key(k);
-                self.seq(args)?;
-                self.rt("builtin")
+                self.call_args("builtin", None, args)?
             }
             E::Call {
                 func, callee, args, ..
@@ -167,22 +185,14 @@ impl Program<'_> {
                     self.sym(*func)?;
                     self.rt("get")
                 }
-                self.seq(args)?;
-                self.rt("enter");
+                self.call_args("enter", None, args)?;
                 self.invoke()
             }
             E::MethodCall {
                 method, recv, args, ..
             } => {
                 self.sym(*method)?;
-                self.rt("list");
-                self.expr(recv)?;
-                self.rt("append");
-                for a in args {
-                    self.expr(a)?;
-                    self.rt("append")
-                }
-                self.rt("method");
+                self.call_args("method", Some(recv), args)?;
                 self.invoke()
             }
             E::Try { expr, .. } => {
@@ -480,8 +490,7 @@ impl Program<'_> {
                 S::Spawn { func, args, .. } => {
                     self.sym(*func)?;
                     self.rt("get");
-                    self.seq(args)?;
-                    self.rt("enter");
+                    self.call_args("enter", None, args)?;
                     self.invoke()
                 }
                 S::FnStmt { func, .. } => self.declare(func)?,
@@ -504,8 +513,7 @@ impl Program<'_> {
         for (i, p) in recv.into_iter().chain(params).enumerate() {
             self.key(&p.name);
             self.num(i);
-            self.rt("arg");
-            self.rt("define");
+            self.rt("param");
             self.code.push(26)
         }
         self.block(body, 0)?;
@@ -587,8 +595,7 @@ pub(super) fn generate(prog: &HirProg, a: &Analysis) -> Res<Vec<u8>> {
     }
     p.key("main");
     p.rt("get");
-    p.rt("list");
-    p.rt("enter");
+    p.rt("enter0");
     p.invoke();
     p.code.push(26);
     p.finish();

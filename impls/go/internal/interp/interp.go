@@ -1425,6 +1425,8 @@ func (it *Interp) evalCall(x *syntax.CallEx, env *Env) (Value, error) {
 
 		if sv, ok := ov.(*StructVal); ok {
 			if cl, ok := sv.Def.Methods[fe.Name]; ok {
+				ov = CopyValue(ov)
+
 				args, err := it.evalArgs(x.Args, env)
 				if err != nil {
 					return nil, err
@@ -1498,7 +1500,7 @@ func (it *Interp) callMethod(cl *Closure, recv Value, args []Value) (Value, erro
 	}
 
 	fenv := newEnv(cl.Env)
-	if err := fenv.define(cl.Decl.Recv.Name, CopyValue(recv), false); err != nil {
+	if err := fenv.define(cl.Decl.Recv.Name, recv, false); err != nil {
 		return nil, err
 	}
 

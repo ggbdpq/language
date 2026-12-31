@@ -1,6 +1,6 @@
 """已检查的 Core IR → 自举核心的标量子集。仅生成源码，不解释程序。
 
-局部变量用 cell，捕获时传 cell 而不是当前值；函数/闭包都取 (env, args)。
+局部变量用 cell，捕获时传 cell 而不是当前值；函数/闭包按 (env, a0, …) 传参。
 只将编号、已知运算和十六进制 UTF-8 写进中间源码，不透传用户标识符。
 """
 from pathlib import Path
@@ -32,7 +32,8 @@ class Module:
         self.ids = {f.sym: i for i, f in enumerate(prog.fns)}
         self.primitives = {}
         self.functions = []
-        self.indirect = set()
+        self.indirect = {}
+        self.calls = set()
 
     def primitive(self, name, *args):
         types = tuple("string" if arg.startswith('"') else "int" for arg in args)
@@ -48,11 +49,14 @@ class Module:
         params = list(fn.params)
         if isinstance(fn, I.Fn) and fn.recv:
             params.insert(0, fn.recv)
+        signature = ["env: int"]
         for i, local in enumerate(params):
-            out.bind(local, out.call("at", "args", str(i)))
+            signature.append(f"a{i}: int")
+            if local.name != "_":
+                out.cells[local] = out.call("parameter", f"a{i}")
         if not out.block(fn.body):
             out.lines.append("return " + self.primitive("release", "frame", "0"))
-        self.functions.extend([f"fn f{index}(env: int, args: int): int {{", *out.lines, "}"])
+        self.functions.extend([f"fn f{index}({', '.join(signature)}): int {{", *out.lines, "}"])
 
     def source(self):
         # 没有 main 的库仍能 build llvm；build native 在驱动侧拒绝。
@@ -67,15 +71,18 @@ class Module:
             for s in self.prog.globals:
                 value = entry.call("cell", entry.expr(s.init))
                 entry.lines.append(f"{self.globals[s.local.name]} = {value}")
-            entry.lines.append(f"f{self.ids[self.prog.main.sym]}(0, 0)")
+            entry.lines.append(f"f{self.ids[self.prog.main.sym]}(0)")
             self.functions.extend(["fn main() {", *entry.lines, "}"])
-        if self.indirect:
-            # 闭合的直接调用分支，不能从用户整数构造任意函数指针。
-            code = self.primitive("code", "fun", "args")
+        # 每种实际调用的参数数量只分派到同签名的目标。闭包仍需校验和提取环境。
+        for arity in sorted(self.calls):
+            code = self.primitive("code", "fun", str(arity))
             env = self.primitive("env", "fun")
-            self.functions.extend(["fn apply(fun: int, args: int): int {", f"let n = {code}"])
-            for i in sorted(self.indirect):
-                self.functions.append(f"if n == {i} {{ return f{i}({env}, args) }}")
+            params = "".join(f", a{i}: int" for i in range(arity))
+            args = "".join(f", a{i}" for i in range(arity))
+            self.functions.extend([f"fn apply{arity}(fun: int{params}): int {{", f"let n = {code}"])
+            for i, size in sorted(self.indirect.items()):
+                if size == arity:
+                    self.functions.append(f"if n == {i} {{ return f{i}({env}{args}) }}")
             self.functions.extend(['assert(false, "invalid closure")', "return 0", "}"])
         declarations = []
         for name, types in sorted(self.primitives.items()):
@@ -127,6 +134,13 @@ class Function:
     def args(self, nodes):
         return self.pack(self.expr(x) for x in nodes)
 
+    def invoke(self, fn, env, nodes):
+        # 后一个实参可能修改先前的结构体。每次求值后立即快照，数组仍共享。
+        args = [env]
+        for node in nodes:
+            args.append(self.call("copy", self.expr(node)))
+        return self.temp(f"{fn}({', '.join(args)})")
+
     def block(self, stmts):
         saved = self.cells.copy()
         exits = False
@@ -176,8 +190,7 @@ class Function:
             return True
         elif isinstance(s, I.Spawn):
             # TASK-SPAWN-002：选择规范允许的同步确定性调度。
-            args = self.args(s.args)
-            self.lines.append(f"f{self.m.ids[s.fn]}(0, {args})")
+            self.invoke(f"f{self.m.ids[s.fn]}", "0", s.args)
         elif isinstance(s, I.FnDef):
             index = len(self.m.ids)
             self.m.ids[s.fn.sym] = index
@@ -249,7 +262,11 @@ class Function:
                 self.effect("set", out, self.text(field.name), self.expr(field.val))
             return out
         if isinstance(x, I.Ctor):
-            return self.call("variant", self.text(x.sym.name), self.args(x.args))
+            tag = self.text(x.sym.name)
+            if len(x.args) <= 2:
+                payload = [self.call("copy", self.expr(a)) for a in x.args]
+                return self.call(f"variant{len(payload)}", tag, *payload)
+            return self.call("variant", tag, self.args(x.args))
         if isinstance(x, I.Try):
             value = self.expr(x.x)
             ok = self.call("tag", value, self.text("Ok"))
@@ -262,13 +279,15 @@ class Function:
             if x.builtin:
                 if x.builtin not in BUILTINS:
                     raise LangError("native: unsupported builtin " + x.builtin)
+                if x.builtin == "len":
+                    return self.call("length", self.expr(x.args[0]))
                 return self.call("b_" + x.builtin, self.args(x.args))
             if x.callee:
                 callee = self.expr(x.callee)
-                args = self.args(x.args)
-                return self.temp(f"apply({callee}, {args})")
-            args = self.args(([x.recv] if x.recv else []) + x.args)
-            return self.temp(f"f{self.m.ids[x.method or x.fn]}(0, {args})")
+                self.m.calls.add(len(x.args))
+                return self.invoke(f"apply{len(x.args)}", callee, x.args)
+            args = ([x.recv] if x.recv else []) + x.args
+            return self.invoke(f"f{self.m.ids[x.method or x.fn]}", "0", args)
         if isinstance(x, (I.FnLit, I.FnGet)):
             if isinstance(x, I.FnLit):
                 index = len(self.m.ids)
@@ -280,7 +299,7 @@ class Function:
                 index = self.m.ids[x.sym]
                 env = "0"
                 arity = x.sym.arity
-            self.m.indirect.add(index)
+            self.m.indirect[index] = arity
             return self.call("closure", str(index), env, str(arity))
         raise LangError(f"native: unsupported expression {type(x).__name__}")
 
