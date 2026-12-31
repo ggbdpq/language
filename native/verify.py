@@ -56,10 +56,18 @@ traps = {
     'println(jsonParse("[1,]"))': 'invalid JSON',
     'println(jsonStringify({1: "x"}))': 'JSON object key must be string',
 }
-P0 = HERE.parent / "benchmarks/p0"
+
+
+def workload(name):
+    path = HERE.parent / "benchmarks" / name
+    return ((path / "main.lang-go").read_text(encoding="utf-8"),
+            (path / "stdout.txt").read_text(encoding="utf-8"))
+
+
 checks = [
     ((HERE / "example/main.lang-go").read_text(), "42 1 0\n"),
-    ((P0 / "main.lang-go").read_text(encoding="utf-8"), (P0 / "stdout.txt").read_text(encoding="utf-8")),
+    workload("p0"),
+    workload("p1"),
     ("""fn add(x: int, b: int): int => x + b
 fn index(i: int, n: int): int requires i >= 0, i < n { return i }
 fn main() {

@@ -40,12 +40,19 @@ fn main() { println(divide(0)) }
 
 
 def probe(name, path):
-    fixture = ROOT / "benchmarks/p0"
-    stress = (fixture / "main.lang-go").read_text(encoding="utf-8")
-    output = (fixture / "stdout.txt").read_text(encoding="utf-8")
-    for source, expected in [(PROGRAM, OUTPUT), (DIVIDE, None), (stress, output)]:
+    probes = [(PROGRAM, OUTPUT, None), (DIVIDE, None, None)]
+    for case in ("p0", "p1"):
+        fixture = ROOT / "benchmarks" / case
+        probes.append((
+            (fixture / "main.lang-go").read_text(encoding="utf-8"),
+            (fixture / "stdout.txt").read_text(encoding="utf-8"),
+            case,
+        ))
+    for source, expected, case in probes:
         (path / "main.lang-go").write_text(source, encoding="utf-8")
         run([*COMMANDS[name], "build", "wasm"], path, check=True)
+        if case == "p1":
+            run([NODE, ROOT / "benchmarks/p1/branches.cjs", "out/main.wasm"], path, check=True)
         result = run([NODE, HERE / "run.cjs", "out/main.wasm"], path)
         if expected is not None:
             assert (result.returncode, result.stdout, result.stderr) == (

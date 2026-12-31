@@ -3,7 +3,7 @@
 from ..ir import nodes as ir
 from .wasm import leb, blob
 
-ABI = "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim".split()
+ABI = "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum".split()
 IDS = {entry[1:]: i for i, entry in enumerate(ABI)}
 
 
@@ -202,6 +202,7 @@ def executable(prog: ir.Prog) -> bytes:
             rt("record")
         elif isinstance(e, ir.SliceLit):
             seq(e.elems)
+            rt("array")
         elif isinstance(e, ir.Index):
             expr(e.obj)
             expr(e.idx)
@@ -303,6 +304,21 @@ def executable(prog: ir.Prog) -> bytes:
                 continue
             elif isinstance(s, ir.ForIn):
                 expr(s.iter)
+                a = s.body[0] if len(s.body) == 1 else None
+                guarded = (
+                    isinstance(a, ir.Assign)
+                    and a.op == "+="
+                    and isinstance(a.target, ir.LocalGet)
+                    and isinstance(a.val, ir.LocalGet)
+                    and a.val.local.name == s.var.name != a.target.local.name
+                )
+                if guarded:
+                    source = save()
+                    get(source)
+                    key(a.target.local.name)
+                    rt("sum")
+                    emit(69, 4, 64)
+                    get(source)
                 rt("iter")
                 it = save()
                 loop_head()
@@ -322,6 +338,8 @@ def executable(prog: ir.Prog) -> bytes:
                 rt("unscope")
                 emit(26)
                 emit(12, 0, 11, 11)
+                if guarded:
+                    emit(11)
                 continue
             elif isinstance(s, (ir.Break, ir.Continue)):
                 for _ in range(d + 1):

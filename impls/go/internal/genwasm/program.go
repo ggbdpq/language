@@ -10,7 +10,7 @@ import (
 )
 
 // 所有用户函数为 () -> i32。函数表保存真实的 Wasm 函数，运行时只管理值和帧。
-const runtimeABI = "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim"
+const runtimeABI = "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum"
 
 type program struct {
 	ids                map[string]int
@@ -327,6 +327,7 @@ func (p *program) container(e ir.Expr) {
 	switch v := e.(type) {
 	case *ir.SliceLit:
 		p.args(v.Elems)
+		p.rt("array")
 	case *ir.MapLit:
 		p.rt("dict")
 
@@ -472,6 +473,37 @@ func (p *program) block(body []ir.Stmt, depth int) {
 	}
 }
 
+// 仅折叠无额外副作用的累加。运行时不支持该数组时复用已求值的迭代对象。
+func (p *program) sumGuard(v *ir.ForIn) bool {
+	if len(v.Body) != 1 {
+		return false
+	}
+
+	a, ok := v.Body[0].(*ir.Assign)
+	if !ok || a.Op != ir.OpPlusA {
+		return false
+	}
+
+	dst, local := a.Target.(*ir.LocalGet)
+	if !local || dst.Local.Name == v.Var.Name {
+		return false
+	}
+
+	src, ref := a.Val.(*ir.LocalGet)
+	if !ref || src.Local.Name != v.Var.Name {
+		return false
+	}
+
+	input := p.save()
+	p.code.get(input)
+	p.key(dst.Local.Name)
+	p.rt("sum")
+	p.code.emit(0x45, ifOp, void)
+	p.code.get(input)
+
+	return true
+}
+
 func (p *program) stmt(s ir.Stmt, d int) {
 	switch v := s.(type) {
 	case *ir.Let:
@@ -514,6 +546,7 @@ func (p *program) stmt(s ir.Stmt, d int) {
 		p.code.emit(br, 0, end, end)
 	case *ir.ForIn:
 		p.expr(v.Iter)
+		guarded := p.sumGuard(v)
 		p.rt("iter")
 		it := p.save()
 		p.loopHead()
@@ -533,6 +566,10 @@ func (p *program) stmt(s ir.Stmt, d int) {
 		p.rt("unscope")
 		p.drop()
 		p.code.emit(br, 0, end, end)
+
+		if guarded {
+			p.code.emit(end)
+		}
 	case *ir.Break:
 		p.jump(d+1, d+1)
 	case *ir.Continue:

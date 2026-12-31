@@ -2,7 +2,7 @@
 import type { IrExpr, IrStmt, IrProg, IrPat, IrLocal } from "../ir/model.js";
 import { leb, blob } from "./wasm.js";
 const abi =
-  "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim".split(
+  "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum".split(
     " ",
   );
 const ids = new Map(abi.map((a, i) => [a.slice(1), i]));
@@ -197,6 +197,7 @@ export function executable(prog: IrProg): Uint8Array {
       }
       case "slice_lit":
         seq(e.elems);
+        rt("array");
         break;
       case "map_lit":
         rt("dict");
@@ -321,6 +322,19 @@ export function executable(prog: IrProg): Uint8Array {
           continue;
         case "for_in": {
           expr(s.iter);
+          const a = s.body.length === 1 ? s.body[0] : undefined;
+          const accum = a?.kind === "assign" && a.op === "+=" &&
+            a.target.kind === "local_get" && a.val.kind === "local_get" &&
+            a.val.local.name === s.variable.name && a.target.local.name !== s.variable.name
+            ? a.target.local.name : undefined;
+          if (accum !== undefined) {
+            const source = save();
+            get(source);
+            key(accum);
+            rt("sum");
+            c.push(69, 4, 64);
+            get(source);
+          }
           rt("iter");
           const it = save();
           loopHead();
@@ -340,6 +354,7 @@ export function executable(prog: IrProg): Uint8Array {
           rt("unscope");
           c.push(26);
           c.push(12, 0, 11, 11);
+          if (accum !== undefined) c.push(11);
           continue;
         }
         case "break":

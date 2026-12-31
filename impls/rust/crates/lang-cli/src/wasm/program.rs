@@ -2,7 +2,7 @@
 use super::*;
 use lang_core::SymbolId;
 use lang_hir::{HirAssign, HirLit, HirMatchArm, HirParam};
-const ABI: &str = "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim";
+const ABI: &str = "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum";
 
 struct Program<'a> {
     a: &'a Analysis,
@@ -283,7 +283,10 @@ impl Program<'_> {
                 }
                 self.rt("record")
             }
-            E::ArrayLit { elems, .. } => self.seq(elems)?,
+            E::ArrayLit { elems, .. } => {
+                self.seq(elems)?;
+                self.rt("array");
+            }
             E::Index { obj, idx, .. } => {
                 self.expr(obj)?;
                 self.expr(idx)?;
@@ -421,6 +424,22 @@ impl Program<'_> {
                     ..
                 } => {
                     self.expr(iter)?;
+                    let mut guarded = false;
+                    if let [S::Assign(a)] = body.as_slice()
+                        && a.op == A::AddAssign
+                        && let (E::LocalRef { name: dst, .. }, E::LocalRef { name: src, .. }) =
+                            (a.target.as_ref(), a.rhs.as_ref())
+                        && src == variable
+                        && dst != variable
+                    {
+                        let input = self.save();
+                        self.get(input);
+                        self.key(dst);
+                        self.rt("sum");
+                        self.emit(&[69, 4, 64]);
+                        self.get(input);
+                        guarded = true;
+                    }
                     self.rt("iter");
                     let it = self.save();
                     self.loop_head();
@@ -440,6 +459,9 @@ impl Program<'_> {
                     self.rt("unscope");
                     self.code.push(26);
                     self.emit(&[12, 0, 11, 11]);
+                    if guarded {
+                        self.code.push(11);
+                    }
                     continue;
                 }
                 S::Break { .. } | S::Continue { .. } => {

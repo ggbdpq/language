@@ -4,6 +4,7 @@ use std::{
     borrow::Cow,
     cell::RefCell,
     collections::{BTreeMap, HashMap, VecDeque},
+    rc::Rc,
 };
 type Id = u32;
 // 五套生成器按字符串内容去重，常量区偏移就是模块内的局部符号编号。
@@ -40,8 +41,10 @@ enum V {
     Bool(bool),
     Str(String),
     List(Vec<Id>),
+    Floats(Vec<f64>),
+    FloatIter(Vec<f64>, usize),
     Map(Pairs, Option<Box<Index>>),
-    Rec(String, Pairs),
+    Rec(Rc<str>, Pairs),
     Enum(String, Vec<Id>),
     Fn(Id, Env),
     Ref(Id),
@@ -93,6 +96,7 @@ struct Store {
     vals: Vec<V>,
     next_gc: usize,
     last_base: Id,
+    field_slots: [usize; 32],
     globals: BTreeMap<String, Id>,
     frame: Frame,
     stack: Vec<Frame>,
@@ -102,6 +106,38 @@ struct Store {
 thread_local! {
     static ERROR: RefCell<String> = const { RefCell::new(String::new()) };
     static STATE: RefCell<Store> = RefCell::new(Store::default());
+}
+
+// 小整数的句柄连续排列。每次检查四个标签，解码后拓宽到 i64 再相加。
+fn sum_ints(mut a: &[Id]) -> Option<i64> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut total = 0i64;
+    #[cfg(target_arch = "wasm32")]
+    let mut total = {
+        use core::arch::wasm32::*;
+        // SAFETY: SIMD128 是程序运行时的目标特性。每次读取前检查完整的 16 字节。
+        unsafe {
+            let mut acc = i64x2_splat(0);
+            while a.len() >= 4 {
+                let v = v128_load(a.as_ptr().cast());
+                if i32x4_bitmask(v) != 15 {
+                    return None;
+                }
+                let n = i32x4_sub(v, i32x4_splat((TAG | BIAS as Id) as i32));
+                acc = i64x2_add(acc, i64x2_extend_low_i32x4(n));
+                acc = i64x2_add(acc, i64x2_extend_high_i32x4(n));
+                a = &a[4..];
+            }
+            i64x2_extract_lane::<0>(acc).wrapping_add(i64x2_extract_lane::<1>(acc))
+        }
+    };
+    for &id in a {
+        if id < TAG {
+            return None;
+        }
+        total = total.wrapping_add(i64::from(id - TAG) - BIAS);
+    }
+    Some(total)
 }
 
 impl Store {
@@ -222,6 +258,10 @@ impl Store {
                 }
             }
             List(a) => format!("[{}]", join(a)),
+            Floats(a) => format!(
+                "[{}]",
+                a.iter().map(f64::to_string).collect::<Vec<_>>().join(", ")
+            ),
             Enum(t, a) => {
                 if a.is_empty() {
                     t.clone()
@@ -231,7 +271,7 @@ impl Store {
             }
             Map(p, _) | Rec(_, p) => {
                 let tag = if let Rec(t, _) = self.val(i) {
-                    t.as_str()
+                    t.as_ref()
                 } else {
                     ""
                 };
@@ -255,6 +295,7 @@ impl Store {
             Bool(v) => Json::from(*v),
             Float(v) => Json::from(*v),
             Str(v) => Json::from(v.clone()),
+            Floats(a) => Json::from(a.clone()),
             List(v) => Json::Array(v.iter().map(|&x| self.json_value(x)).collect()),
             Map(p, _) | Rec(_, p) => Json::Object(
                 p.iter()
@@ -302,7 +343,82 @@ impl Store {
             _ => self.val(l) == self.val(r),
         }
     }
+    // 只对语言数组做连续存储，参数、枚举载荷等内部列表仍用句柄。
+    fn pack_floats(&mut self, i: Id) -> Id {
+        if let List(a) = self.val(i)
+            && !a.is_empty()
+            && let Some(v) = self.float_values(a)
+        {
+            self.vals[i as usize] = Floats(v);
+        }
+        i
+    }
+    fn float_values(&self, a: &[Id]) -> Option<Vec<f64>> {
+        a.iter()
+            .map(|&id| match self.vals.get(id as usize) {
+                Some(Float(x)) => Some(*x),
+                _ => None,
+            })
+            .collect()
+    }
+    fn float_array(&self, id: Id) -> Vec<f64> {
+        match self.val(id) {
+            Floats(a) => a.clone(),
+            List(a) => self.float_values(a).expect("expected floats"),
+            _ => panic!("bad array"),
+        }
+    }
+    fn int_bin(&mut self, a: i64, b: i64, op: &str) -> Id {
+        let result = match op {
+            "+" | "+=" => Int(a.wrapping_add(b)),
+            "-" => Int(a.wrapping_sub(b)),
+            "*" => Int(a.wrapping_mul(b)),
+            "/" | "%" if b == 0 => self.fail("整数除零"),
+            "/" => Int(a.wrapping_div(b)),
+            "%" => Int(a.wrapping_rem(b)),
+            "&" => Int(a & b),
+            "|" => Int(a | b),
+            "^" => Int(a ^ b),
+            "<<" | ">>" if !(0..64).contains(&b) => self.fail("invalid shift"),
+            "<<" => Int(a << b),
+            ">>" => Int(a >> b),
+
+            "==" => Bool(a == b),
+            "!=" => Bool(a != b),
+            "<" => Bool(a < b),
+            ">" => Bool(a > b),
+            "<=" => Bool(a <= b),
+            ">=" => Bool(a >= b),
+            _ => panic!("bad integer operation"),
+        };
+        self.newval(result)
+    }
     fn bin(&mut self, l: Id, r: Id, op: &str) -> Id {
+        // 两个立即数直接计算，避免进入复合值分支和构造临时 V。
+        if l & r >= TAG {
+            let decode = |i: Id| i64::from(i - TAG) - BIAS;
+            return self.int_bin(decode(l), decode(r), op);
+        }
+        if matches!(op, "+" | "+=")
+            && l < TAG
+            && r < TAG
+            && (matches!(self.val(l), Floats(_)) || matches!(self.val(r), Floats(_)))
+        {
+            let right = self.float_array(r);
+            if op == "+="
+                && let Floats(a) = &mut self.vals[l as usize]
+            {
+                a.extend(right);
+                return l;
+            }
+            let mut a = self.float_array(l);
+            a.extend(right);
+            if op == "+=" {
+                self.vals[l as usize] = Floats(a);
+                return l;
+            }
+            return self.newval(Floats(a));
+        }
         if op == "+="
             && r < TAG
             && let List(right) = self.val(r)
@@ -332,21 +448,7 @@ impl Store {
         let result = match (&*self.scalar(l), &*self.scalar(r)) {
             _ if op == "==" => Bool(self.equal(l, r)),
             _ if op == "!=" => Bool(!self.equal(l, r)),
-            (&Int(a), &Int(b)) => match op {
-                "+" => Int(a.wrapping_add(b)),
-                "-" => Int(a.wrapping_sub(b)),
-                "*" => Int(a.wrapping_mul(b)),
-                "/" | "%" if b == 0 => self.fail("整数除零"),
-                "/" => Int(a.wrapping_div(b)),
-                "%" => Int(a.wrapping_rem(b)),
-                "&" => Int(a & b),
-                "|" => Int(a | b),
-                "^" => Int(a ^ b),
-                "<<" | ">>" if !(0..64).contains(&b) => self.fail("invalid shift"),
-                "<<" => Int(a << b),
-                ">>" => Int(a >> b),
-                _ => cmp!(a, b),
-            },
+            (&Int(a), &Int(b)) => return self.int_bin(a, b, op),
             (&Float(a), &Float(b)) => match op {
                 "+" => Float(a + b),
                 "-" => Float(a - b),
@@ -423,6 +525,7 @@ impl Store {
     fn get_item(&mut self, i: Id, k: Id) -> Id {
         match self.val(self.deref(i)) {
             List(a) => a[self.num(k) as usize],
+            Floats(a) => self.newval(Float(a[self.num(k) as usize])),
             Str(s) => self.newval(Str(s
                 .chars()
                 .nth(self.num(k) as usize)
@@ -435,6 +538,17 @@ impl Store {
     }
     fn put_item(&mut self, i: Id, k: Id, v: Id) -> Id {
         let obj = self.deref(i);
+        if matches!(self.val(obj), Floats(_)) {
+            let idx = self.num(k) as usize;
+            let Float(x) = *self.val(v) else {
+                panic!("expected float")
+            };
+            let Floats(a) = &mut self.vals[obj as usize] else {
+                unreachable!()
+            };
+            a[idx] = x;
+            return i;
+        }
         let value = self.copy(v);
         let pos = match self.val(obj) {
             List(_) => Some(self.num(k) as usize),
@@ -515,6 +629,7 @@ impl Store {
             "len" => Int(match &*self.scalar(x) {
                 Range(l, h) => h.saturating_sub(*l).max(0),
                 List(a) => a.len() as i64,
+                Floats(a) => a.len() as i64,
                 Map(m, _) => m.len() as i64,
                 Str(t) => t.chars().count() as i64,
                 _ => panic!("bad len"),
@@ -535,10 +650,18 @@ impl Store {
             }
             "push" => {
                 let v = self.copy(a[1]);
-                let List(vs) = &mut self.vals[x as usize] else {
-                    panic!("bad push")
+                let f = match self.vals.get(v as usize) {
+                    Some(Float(n)) => Some(*n),
+                    _ => None,
                 };
-                vs.push(v);
+                match &mut self.vals[x as usize] {
+                    Floats(data) => data.push(f.expect("expected float")),
+                    List(data) if data.is_empty() && f.is_some() => {
+                        self.vals[x as usize] = Floats(vec![f.unwrap()]);
+                    }
+                    List(data) => data.push(v),
+                    _ => panic!("bad push"),
+                }
                 return 0;
             }
             "isNone" => Bool(matches!(&*self.scalar(x),Enum(tag,_) if tag=="None")),
@@ -600,6 +723,27 @@ export!(
     }
 );
 export!(list() | s | s.newval(List(vec![])));
+export!(array(i) | s | s.pack_floats(i));
+
+// 只有单条“累加器 += 迭代变量”才调用。失配返回 0，由原循环继续执行。
+export!(
+    sum(i, key) | s | {
+        let cell = s.lookup(key);
+        let start = s.deref(cell);
+        let value = match (s.val(i), &*s.scalar(start)) {
+            (List(a), Int(init)) => {
+                let Some(total) = sum_ints(a) else { return 0 };
+                Int(init.wrapping_add(total))
+            }
+            // 浮点严格按源顺序求和，不做重关联。
+            (Floats(a), Float(init)) => Float(a.iter().fold(*init, |acc, x| acc + x)),
+            _ => return 0,
+        };
+        let result = s.newval(value);
+        s.vals[cell as usize] = Ref(result);
+        1
+    }
+);
 export!(dict() | s | s.newval(Map(vec![], None)));
 export!(int(p) | s | s.newval(Int(name(&p).parse().unwrap())));
 export!(float(p) | s | s.newval(Float(name(&p).parse().unwrap())));
@@ -654,11 +798,19 @@ export!(
         let Rec(_, fields) = s.val(s.deref(i)) else {
             panic!("bad receiver")
         };
+        // 不同记录可以共用字段名，也可按不同次序初始化。命中槽位仍要核对名称。
+        let slot = p as usize % s.field_slots.len();
         let field = name(&p);
-        fields
-            .iter()
-            .find_map(|&(k, v)| matches!(s.val(k),Str(t) if t==field).then_some(v))
-            .expect("missing field")
+        let matches_key = |&(k, _): &(Id, Id)| matches!(s.val(k),Str(t) if t==field);
+        if let Some(pair) = fields.get(s.field_slots[slot])
+            && matches_key(pair)
+        {
+            return pair.1;
+        }
+        let pos = fields.iter().position(matches_key).expect("missing field");
+        let value = fields[pos].1;
+        s.field_slots[slot] = pos;
+        value
     }
 );
 export!(put(i, k, x) | s | s.put_item(i, k, x));
@@ -667,7 +819,7 @@ export!(
         let Map(fields, _) = s.val(m).clone() else {
             panic!("bad record")
         };
-        s.newval(Rec(name(&p).to_owned(), fields))
+        s.newval(Rec(name(&p).into(), fields))
     }
 );
 export!(variant(p, a) | s | s.newval(Enum(name(&p).to_owned(), s.items(a).to_vec())));
@@ -698,6 +850,7 @@ export!(
         };
         let v = match s.val(i) {
             List(a) => List(a[lo..hi.unwrap_or(a.len())].to_vec()),
+            Floats(a) => Floats(a[lo..hi.unwrap_or(a.len())].to_vec()),
             Str(t) => {
                 let chars: Vec<_> = t.chars().collect();
                 Str(chars[lo..hi.unwrap_or(chars.len())].iter().collect())
@@ -711,6 +864,7 @@ export!(
     iter(x) | s | {
         let vs = match s.val(x).clone() {
             List(a) => a,
+            Floats(a) => return s.newval(FloatIter(a, 0)),
             Map(m, _) => m.into_iter().map(|(k, _)| k).collect(),
             Str(t) => t.chars().map(|c| s.newval(Str(c.to_string()))).collect(),
             Range(l, h) => return s.newval(Cursor(l, h)),
@@ -727,6 +881,10 @@ export!(
                 1
             }
             Cursor(_, _) => 0,
+            FloatIter(a, p) => {
+                *p += 1;
+                (*p <= a.len()) as Id
+            }
             Iter(a, p) => {
                 *p += 1;
                 (*p <= a.len()) as Id
@@ -740,6 +898,7 @@ export!(
         match s.val(i) {
             Cursor(n, _) => s.newval(Int(n - 1)),
             Iter(a, p) => a[*p - 1],
+            FloatIter(a, p) => s.newval(Float(a[*p - 1])),
             _ => panic!("bad iterator"),
         }
     }

@@ -13,7 +13,7 @@ namespace Lang.Cli;
 // 用户函数用 call_indirect 调用，标准库的值与帧操作使用静态导入。
 internal sealed class WasmProgram(HirProg prog, Analysis analysis)
 {
-    private static readonly string[] Abi = "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim".Split(' ');
+    private static readonly string[] Abi = "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum".Split(' ');
     private static readonly Dictionary<string, int> Ids = Abi.Select((key, i) => (key, i)).ToDictionary(t => t.key[1..], t => t.i);
     private readonly Bytes data = [];
     private readonly Dictionary<string, int> offsets = [];
@@ -283,6 +283,7 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
                 break;
             case E.ArrayLit arr:
                 Seq(arr.Elems);
+                Rt("array");
                 break;
             case E.Index i:
                 Expr(i.Obj);
@@ -402,6 +403,18 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
                     continue;
                 case S.ForIn f:
                     Expr(f.Iter);
+                    string? accum = f.Body is [S.Assign { Value: {
+                        Op: AssignOp.AddAssign, Target: E.LocalRef dst, Rhs: E.LocalRef src
+                    }}] && src.Name == f.Variable && dst.Name != f.Variable ? dst.Name : null;
+                    if (accum != null)
+                    {
+                        int source = Save();
+                        Get(source);
+                        Key(accum);
+                        Rt("sum");
+                        code.Emit(69, 4, 64);
+                        Get(source);
+                    }
                     Rt("iter");
                     int it = Save();
                     LoopHead();
@@ -417,6 +430,7 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
                     Block(f.Body);
                     Num(0); Rt("unscope"); code.Add(26);
                     code.Emit(12, 0, 11, 11);
+                    if (accum != null) code.Add(11);
                     continue;
                 case S.Break:
                     for (int i = 0; i <= d; i++) { Num(0); Rt("unscope"); code.Add(26); }

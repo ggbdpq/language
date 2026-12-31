@@ -122,7 +122,10 @@ class Emitter:
         require(self.p.main and not self.p.main.params and not self.p.globals)
         # 避免把小型动态脚本也交给 C++ 前端。
         require(self.p.structs or self.p.enums or any(f.type_params for f in self.p.fns)
-                or any(x.typ and x.typ.kind == TK.SLICE for f in self.p.fns for x in f.params))
+                or any(x.typ and x.typ.kind == TK.SLICE for f in self.p.fns for x in f.params)
+                or any(isinstance(s, I.Let) and isinstance(s.init, I.SliceLit)
+                       and s.local.typ.elem.kind in (TK.INT, TK.FLOAT)
+                       for f in self.p.fns for s in f.body))
         defined = set()
         for s in self.p.structs:
             require(not s.type_params)
@@ -170,6 +173,8 @@ class Emitter:
                     typ(t)
                     self.emit(f"std::vector<{typ(t.elem)}> {name}_buf;")
                     self.emit(f"auto {name} = &{name}_buf;")
+                    if s.init.elems:
+                        self.emit(f"{name}->reserve({len(s.init.elems)});")
                     for a in s.init.elems:
                         require(a.typ.kind == t.elem.kind)
                         self.emit(f"{name}->push_back({self.expr(a)});")
@@ -208,6 +213,17 @@ class Emitter:
                 n = self.name(s.var)
                 if isinstance(s.iter, I.Range):
                     lo, hi = self.expr(s.iter.lo), self.expr(s.iter.hi)
+                    # 每轮恰好追加一次、次数静态可知时，一次性预留空间。
+                    if (len(s.body) == 1 and isinstance(s.body[0], I.Eval)
+                            and isinstance(s.iter.lo, I.Const) and isinstance(s.iter.hi, I.Const)):
+                        call = s.body[0].x
+                        count = s.iter.hi.i64 - s.iter.lo.i64
+                        if (isinstance(call, I.Call) and call.builtin == "push"
+                                and isinstance(call.args[0], I.LocalGet)
+                                and call.args[0].typ.elem.kind in (TK.INT, TK.FLOAT)
+                                and 0 < count <= 1048576):
+                            arr = self.place(call.args[0])
+                            self.emit(f"{arr}->reserve({arr}->size()+{count});")
                     self.emit(f"for (Word {n}={lo}; {n}<{hi}; ++{n}) {{")
                 else:
                     require(s.iter.typ.kind == TK.SLICE)
