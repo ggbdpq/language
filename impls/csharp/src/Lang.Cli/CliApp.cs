@@ -29,7 +29,7 @@ public static class CliApp
           fmt [目录]               就地规范化 .lang-go（不递归）
           bootstrap | build llvm | build native | check --contracts
           build [go|js|wasm] [目录] 降形 + 生成产物到 out/
-          verify [目录] [--json]   九段全管线验证
+          verify [目录] [--json] [--wasm]   九段全管线验证
           inspect                  symbols|refs|type|effects|callers|callees|impact [目录] [--json]
           dump                     ast|ir [目录]（确定性调试视图）
           refactor                 rename|organize-imports|safe-remove [--symbol N] [--to NAME]

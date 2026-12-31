@@ -47,7 +47,7 @@ function threeWay(src: string): ThreeWay {
     if (hasGo) {
       writeFileSync(join(tmp, "main.go"), transpile(ir), "utf8");
       writeFileSync(join(tmp, "go.mod"), "module langgogen\n\ngo 1.24\n", "utf8");
-      go = execFileSync("go", ["run", "main.go"], { encoding: "utf8", cwd: tmp });
+      go = execFileSync("go", ["run", "main.go"], { encoding: "utf8", cwd: tmp, timeout: buildTimeout });
     }
     return { interp: buf.s, go, js };
   } finally {
@@ -55,6 +55,8 @@ function threeWay(src: string): ThreeWay {
   }
 }
 
+// 每个用例都可能先触发 go run 冷编译。只给这组外部工具测试更长的时限。
+const buildTimeout = 120_000;
 it("three-way hello", () => {
   const r = threeWay(`fn main() {
     println("hello, conformance")
@@ -62,7 +64,7 @@ it("three-way hello", () => {
   expect(r.interp).toBe("hello, conformance\n");
   expect(r.js).toBe("hello, conformance\n");
   if (r.go !== undefined) expect(r.go).toBe("hello, conformance\n");
-});
+}, buildTimeout);
 
 it("three-way struct + enum + match + closures", () => {
   const src = `
@@ -109,7 +111,7 @@ fn main() {
   const r = threeWay(src);
   expect(r.js).toBe(r.interp);
   if (r.go !== undefined) expect(r.go).toBe(r.interp);
-});
+}, buildTimeout);
 
 it("three-way result propagation", () => {
   const src = `
@@ -139,7 +141,7 @@ fn main() {
   expect(r.interp).toBe("ok 13\nerr negative\n");
   expect(r.js).toBe(r.interp);
   if (r.go !== undefined) expect(r.go).toBe(r.interp);
-});
+}, buildTimeout);
 
 it("three-way concurrency sync subset", () => {
   const src = `
@@ -157,7 +159,7 @@ fn main() {
   expect(r.interp).toBe("Ok(42)\n");
   expect(r.js).toBe(r.interp);
   if (r.go !== undefined) expect(r.go).toBe(r.interp);
-});
+}, buildTimeout);
 
 it("three-way NaN compare + int(float) saturation (ADR-0006 RS-006/RS-007)", () => {
   const src = `fn main() {
@@ -177,4 +179,4 @@ it("three-way NaN compare + int(float) saturation (ADR-0006 RS-006/RS-007)", () 
   expect(r.interp).toBe(want);
   expect(r.js).toBe(want);
   if (r.go !== undefined) expect(r.go).toBe(want);
-});
+}, buildTimeout);

@@ -17,7 +17,7 @@ internal sealed class Wasm(HirProg program, Analysis analysis)
     private bool memory;
     private readonly Dictionary<string, int> functions = new(StringComparer.Ordinal);
 
-    private sealed class Bytes : List<byte>
+    internal sealed class Bytes : List<byte>
     {
         public void Emit(params byte[] bytes) => AddRange(bytes);
 
@@ -81,6 +81,15 @@ internal sealed class Wasm(HirProg program, Analysis analysis)
 
     public byte[] Generate()
     {
+        try { return Library(); }
+        catch (InvalidDataException) when (program.Main is not null)
+        {
+            return new WasmProgram(program, analysis).Generate();
+        }
+    }
+
+    private byte[] Library()
+    {
         if (program.Globals.Count != 0 || program.Fns.Count == 0)
             throw new InvalidDataException("需要无全局绑定的顶层函数");
         var types = new Bytes();
@@ -91,11 +100,15 @@ internal sealed class Wasm(HirProg program, Analysis analysis)
         types.Index(count);
         ids.Index(count);
         bodies.Index(count);
-        for (int i = 0; i < count; i++) functions.Add(program.Fns[i].Name, i);
-        foreach (var fn in program.Fns)
+        for (int i = 0; i < count; i++)
         {
+            var fn = program.Fns[i];
             if (fn.IsExtern || fn.Recv != null || fn.TypeParams.Count != 0)
                 throw new InvalidDataException("需要非泛型顶层函数");
+            functions.Add(fn.Name, i);
+        }
+        foreach (var fn in program.Fns)
+        {
             ids.Index(functions[fn.Name]);
             exports.Blob(Encoding.UTF8.GetBytes(fn.Name));
             exports.Op(0, functions[fn.Name]);

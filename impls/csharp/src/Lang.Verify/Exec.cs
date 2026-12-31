@@ -68,6 +68,7 @@ public interface IVerifyDriver
 
     /// <summary>→JS 生成 + node 工具链执行（A5 + 宿主；缺失 → Skipped）。</summary>
     ExecResult<RunOutput> RunJs(IrProgram prog);
+    Func<HirProg, Analysis, byte[]>? WasmCompiler => null;
 }
 
 /// <summary>全段 Skipped 桩：编排/短路测试用（管线对 Skipped 的可见性即本桩的验收）。</summary>
@@ -107,6 +108,8 @@ public sealed class StubVerifyDriver : IVerifyDriver
 /// </summary>
 public sealed class DefaultVerifyDriver : IVerifyDriver
 {
+    public Func<HirProg, Analysis, byte[]>? WasmCompiler { get; init; }
+
     private readonly ILowerIr? _irLowerer;
     private readonly Func<ExecContext, ExecResult<RunOutput>>? _runAst;
     private readonly Func<IrProgram, ExecResult<RunOutput>>? _runIr;
@@ -228,6 +231,16 @@ public sealed class DefaultVerifyDriver : IVerifyDriver
         var nodeOk = DoProbe(which, flag);
         _nodeOk = nodeOk;
         return nodeOk;
+    }
+
+    internal static RunOutput RunWasm(byte[] program)
+    {
+        using var tmp = VerifyTempDir.New("lang-verify-wasm");
+        string path = Path.Combine(tmp.Path, "main.wasm");
+        File.WriteAllBytes(path, program);
+        var runner = Environment.GetEnvironmentVariable("LANG_WASM_RUNNER") ??
+            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../../../runtime/wasm/run.cjs"));
+        return RunTool("node", $"\"{runner}\" \"{path}\"");
     }
 
     private static bool DoProbe(string which, string flag)

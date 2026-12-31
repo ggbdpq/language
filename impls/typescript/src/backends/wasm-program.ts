@@ -1,0 +1,449 @@
+// 编译可执行 Core IR，Wasm 控制流与函数表直接驱动值运行时。
+import type { IrExpr, IrStmt, IrProg, IrPat, IrLocal } from "../ir/model.js";
+import { leb, blob } from "./wasm.js";
+const abi =
+  "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim".split(
+    " ",
+  );
+const ids = new Map(abi.map((a, i) => [a.slice(1), i]));
+
+export function executable(prog: IrProg): Uint8Array {
+  const data: number[] = [],
+    bodies: number[][] = [];
+  const names = new Map<string, number>();
+  let c: number[] = [],
+    locals = 0;
+  const num = (x: number) => {
+    c.push(65, ...leb(x, true));
+  };
+  const key = (s: string) => {
+    if (!names.has(s)) {
+      const b = Buffer.from(s),
+        size = Buffer.alloc(4);
+      size.writeUInt32LE(b.length);
+      names.set(s, data.length);
+      if (data.length + b.length + 4 > 65536)
+        throw Error("Wasm 常量区超过 64 KiB");
+      data.push(...size, ...b);
+    }
+    num(names.get(s)!);
+  };
+  const rt = (name: string) => {
+    const i = ids.get(name);
+    if (i === undefined) throw Error("缺少运行时方法 " + name);
+    c.push(16, i);
+  };
+  const save = () => {
+    c.push(33, ...leb(locals));
+    return locals++;
+  };
+  const get = (i: number) => {
+    c.push(32, ...leb(i));
+  };
+  const invoke = () => {
+    c.push(17, 0, 0);
+    rt("leave");
+  };
+  function seq(items: readonly IrExpr[]) {
+    rt("list");
+    for (const item of items) {
+      expr(item);
+      rt("append");
+    }
+  }
+  function bind(p: IrPat, n: number) {
+    if (p.kind === "bind_pat") {
+      key(p.name);
+      get(n);
+      rt("define");
+      c.push(26);
+    } else if (p.kind === "ctor_pat")
+      p.subs.forEach((sub, i) => {
+        get(n);
+        num(i);
+        rt("payload");
+        bind(sub, save());
+      });
+  }
+  function expr(e: IrExpr | undefined): void {
+    if (!e) {
+      num(0);
+      return;
+    }
+    switch (e.kind) {
+      case "const":
+        if (e.constKind === "bool") {
+          num(Number(e.b));
+          rt("boolean");
+        } else if (e.constKind === "str") {
+          key(e.s);
+          rt("text");
+        } else {
+          key(String(e.constKind === "int" ? e.i64 : e.f64));
+          rt(e.constKind);
+        }
+        break;
+      case "local_get":
+        key(e.local.name);
+        rt("get");
+        break;
+      case "fn_get":
+        key(e.name);
+        rt("get");
+        break;
+      case "fn_lit":
+        fn(e.params, e.body);
+        break;
+      case "ctor":
+        key(e.sym!.name);
+        seq(e.args);
+        rt("variant");
+        break;
+      case "call":
+        if (e.builtin) {
+          key(e.builtin);
+          seq(e.args);
+          rt("builtin");
+        } else if (e.method) {
+          key(e.method.name);
+          seq([e.recv!, ...e.args]);
+          rt("method");
+          invoke();
+        } else {
+          if (e.callee) expr(e.callee);
+          else {
+            key(e.fn!.name);
+            rt("get");
+          }
+          seq(e.args);
+          rt("enter");
+          invoke();
+        }
+        break;
+      case "try": {
+        expr(e.x);
+        const n = save();
+        get(n);
+        rt("failed");
+        c.push(4, 64);
+        get(n);
+        c.push(15, 11);
+        get(n);
+        num(0);
+        rt("payload");
+        break;
+      }
+      case "unary":
+        if (e.op === "&" && e.x.kind === "local_get") {
+          key(e.x.local.name);
+          rt("reference");
+          break;
+        }
+        key(e.op);
+        expr(e.x);
+        rt("unary");
+        break;
+      case "binary":
+        if (e.op === "&&" || e.op === "||") {
+          expr(e.l);
+          rt("truth");
+          c.push(4, 127);
+          if (e.op === "&&") {
+            expr(e.r);
+            c.push(5);
+            num(0);
+            rt("boolean");
+          } else {
+            num(1);
+            rt("boolean");
+            c.push(5);
+            expr(e.r);
+          }
+          c.push(11);
+        } else {
+          key(e.op);
+          expr(e.l);
+          expr(e.r);
+          rt("binary");
+        }
+        break;
+      case "match": {
+        expr(e.scrut);
+        const n = save();
+        for (const { pat, body } of e.arms) {
+          if (pat.kind === "lit_pat") {
+            key("==");
+            get(n);
+            expr(pat.val);
+            rt("binary");
+            rt("truth");
+          } else if (pat.kind === "ctor_pat") {
+            get(n);
+            key(pat.sym!.name);
+            rt("tag");
+          } else num(1);
+          c.push(4, 127);
+          num(0);
+          rt("scope");
+          c.push(26);
+          bind(pat, n);
+          expr(body);
+          rt("unscope");
+          c.push(5);
+        }
+        c.push(0);
+        for (const _ of e.arms) c.push(11);
+        break;
+      }
+      case "slice_lit":
+        seq(e.elems);
+        break;
+      case "map_lit":
+        rt("dict");
+        e.keys.forEach((k, i) => {
+          expr(k);
+          expr(e.vals[i]);
+          rt("put");
+        });
+        break;
+      case "struct_lit":
+        key(e.struct!.name);
+        rt("dict");
+        for (const f of e.fields) {
+          key(f.name);
+          rt("text");
+          expr(f.val);
+          rt("put");
+        }
+        rt("record");
+        break;
+      case "index":
+        expr(e.obj);
+        expr(e.idx);
+        rt("at");
+        break;
+      case "field":
+        expr(e.obj);
+        key(e.name);
+        rt("field");
+        break;
+      case "range":
+        expr(e.lo);
+        expr(e.hi);
+        rt("range");
+        break;
+      case "slice":
+        expr(e.obj);
+        expr(e.lo);
+        expr(e.hi);
+        rt("slice");
+        break;
+      default:
+        throw Error("Wasm 不支持表达式 " + e.kind);
+    }
+  }
+  function loopHead() {
+    rt("mark");
+    const base = save();
+    c.push(2, 64, 3, 64);
+    get(base);
+    rt("reclaim");
+    c.push(26);
+  }
+
+  function block(stmts: readonly IrStmt[], depth = -1) {
+    for (const s of stmts) {
+      switch (s.kind) {
+        case "let":
+          key(s.local.name);
+          expr(s.init);
+          rt("define");
+          break;
+        case "eval":
+          expr(s.x);
+          break;
+        case "return":
+          expr(s.val);
+          c.push(15);
+          continue;
+        case "assign": {
+          const t = s.target;
+          if (t.kind === "local_get") key(t.local.name);
+          else if (t.kind === "field") {
+            expr(t.obj);
+            key(t.name);
+            rt("text");
+          } else if (t.kind === "index") {
+            expr(t.obj);
+            expr(t.idx);
+          } else throw Error("无效赋值目标");
+          if (s.op !== "=") {
+            const k = save(),
+              obj = t.kind === "local_get" ? undefined : save();
+            if (obj !== undefined) get(obj);
+            get(k);
+            key(s.op === "+=" ? s.op : s.op.slice(0, -1));
+            if (obj !== undefined) get(obj);
+            get(k);
+            rt(obj === undefined ? "get" : "at");
+          }
+          expr(s.val);
+          if (s.op !== "=") rt("binary");
+          rt(t.kind === "local_get" ? "assign" : "put");
+          break;
+        }
+        case "if":
+          expr(s.cond);
+          rt("truth");
+          rt("scope");
+          c.push(4, 64);
+          block(s.then, depth + 1);
+          c.push(5);
+          block(s.els, depth + 1);
+          c.push(11);
+          num(0);
+          rt("unscope");
+          c.push(26);
+          continue;
+        case "while":
+          loopHead();
+          expr(s.cond);
+          rt("truth");
+          c.push(69, 13, 1);
+          num(0);
+          rt("scope");
+          c.push(26);
+          block(s.body, 0);
+          num(0);
+          rt("unscope");
+          c.push(26);
+          c.push(12, 0, 11, 11);
+          continue;
+        case "for_in": {
+          expr(s.iter);
+          rt("iter");
+          const it = save();
+          loopHead();
+          get(it);
+          rt("advance");
+          c.push(69, 13, 1);
+          num(0);
+          rt("scope");
+          c.push(26);
+          key(s.variable.name);
+          get(it);
+          rt("current");
+          rt("define");
+          c.push(26);
+          block(s.body, 0);
+          num(0);
+          rt("unscope");
+          c.push(26);
+          c.push(12, 0, 11, 11);
+          continue;
+        }
+        case "break":
+        case "continue":
+          for (let i = 0; i <= depth; i++) {
+            num(0);
+            rt("unscope");
+            c.push(26);
+          }
+          c.push(12, ...leb(depth + Number(s.kind === "break")));
+          continue;
+        case "spawn":
+          key(s.fn!.name);
+          rt("get");
+          seq(s.args);
+          rt("enter");
+          invoke();
+          break;
+        case "fn_def":
+          key(s.fn.name);
+          fn(s.fn.params, s.fn.body);
+          rt("define");
+          break;
+      }
+      c.push(26);
+    }
+  }
+  function finish() {
+    bodies.push(blob([1, ...leb(locals), 127, ...c, 65, 0, 11]));
+  }
+  function fn(params: readonly IrLocal[], stmts: readonly IrStmt[]) {
+    const outer = c,
+      saved = locals;
+    c = [];
+    locals = 0;
+    params.forEach((v, i) => {
+      key(v.name);
+      num(i);
+      rt("arg");
+      rt("define");
+      c.push(26);
+    });
+    block(stmts);
+    finish();
+    c = outer;
+    locals = saved;
+    num(bodies.length - 1);
+    rt("closure");
+  }
+  rt("reset");
+  c.push(26);
+  for (const f of prog.fns) {
+    if (f.extern) throw Error("缺少 extern 能力 " + f.name);
+    key(f.recv ? f.recv.typ.sym!.name + "." + f.name : f.name);
+    fn(f.recv ? [f.recv, ...f.params] : f.params, f.body);
+    rt("define");
+    c.push(26);
+  }
+  block(prog.globals);
+  key("main");
+  rt("get");
+  rt("list");
+  rt("enter");
+  invoke();
+  c.push(26);
+  finish();
+  const n = bodies.length;
+  const mod = [0, 97, 115, 109, 1, 0, 0, 0];
+  const section = (id: number, b: number[]) => {
+    mod.push(id, ...blob(b));
+  };
+  const imp = (name: string, ...kind: number[]) => [
+    ...blob([...Buffer.from("lang")]),
+    ...blob([...Buffer.from(name)]),
+    ...kind,
+  ];
+  section(1, [
+    4,
+    ...[0, 1, 2, 3].flatMap((i) => [96, i, ...Array(i).fill(127), 1, 127]),
+  ]);
+  section(2, [
+    ...leb(abi.length + 2),
+    ...abi.flatMap((a) => imp(a.slice(1), 0, Number(a[0]))),
+    ...imp("memory", 2, 0, 1),
+    ...imp("pool", 3, 127, 0),
+  ]);
+  section(3, [...leb(n), ...Array(n).fill(0)]);
+  section(4, [1, 112, 0, ...leb(n)]);
+  section(7, [
+    1,
+    ...blob([...Buffer.from("main")]),
+    0,
+    ...leb(abi.length + n - 1),
+  ]);
+  section(9, [
+    1,
+    0,
+    65,
+    0,
+    11,
+    ...leb(n),
+    ...bodies.flatMap((_, i) => leb(abi.length + i)),
+  ]);
+  section(10, [...leb(n), ...bodies.flat()]);
+  section(11, [1, 0, 35, 0, 11, ...blob(data)]);
+  return Uint8Array.from(mod);
+}

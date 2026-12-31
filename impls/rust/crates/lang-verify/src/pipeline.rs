@@ -140,6 +140,7 @@ pub fn run_pipeline(input: &VerifyInput, driver: &mut dyn ExecDriver) -> VerifyR
     }
 
     // —— 7) Compile（→Go / →JS 生成；产物可生成性，产物本体由执行段重新生成）——
+    let mut wasm = None;
     match &ir {
         Some(prog) => {
             if let Err(e) = lang_backend_go::codegen::generate(prog) {
@@ -149,6 +150,13 @@ pub fn run_pipeline(input: &VerifyInput, driver: &mut dyn ExecDriver) -> VerifyR
             if let Err(e) = lang_backend_js::codegen::generate(prog) {
                 fail_short_circuit(&mut report, Stage::Compile, format!("→JS 生成: {e}"));
                 return report;
+            }
+            match driver.compile_wasm(&hir, &analysis) {
+                Ok(data) => wasm = data,
+                Err(m) => {
+                    fail_short_circuit(&mut report, Stage::Compile, format!("wasm: {m}"));
+                    return report;
+                }
             }
             report.stages.push((Stage::Compile, StageOutcome::Passed));
         }
@@ -201,6 +209,18 @@ pub fn run_pipeline(input: &VerifyInput, driver: &mut dyn ExecDriver) -> VerifyR
             Ok(o) => outs.push(("js", o)),
             Err(ExecError::Skipped(m)) => skips.push(skip_note("js", &m)),
             Err(ExecError::Failed(m)) => execute_failed = Some(format!("js: {m}")),
+        }
+    }
+    if let Some(bytes) = wasm
+        && execute_failed.is_none()
+    {
+        if !skips.is_empty() {
+            execute_failed = Some(format!("五路验证缺少 {}", skips.join(", ")));
+        } else {
+            match crate::exec::run_wasm(&bytes) {
+                Ok(o) => outs.push(("wasm", o)),
+                Err(e) => execute_failed = Some(format!("wasm: {e}")),
+            }
         }
     }
     if let Some(m) = execute_failed {

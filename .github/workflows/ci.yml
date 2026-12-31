@@ -153,7 +153,8 @@ jobs:
         run: pytest tests -q
 
   wasm-cart:
-    runs-on: ubuntu-latest
+    # Playwright 1.60 的 Chromium Headless Shell 尚不支持 Ubuntu 26.04。
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -171,6 +172,8 @@ jobs:
         with:
           python-version: '3.14'
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
@@ -181,12 +184,13 @@ jobs:
           pnpm --dir impls/typescript build
           cargo build --manifest-path impls/rust/Cargo.toml -p lang-cli --locked
           dotnet build impls/csharp/src/Lang.Cli -c Release
+          cargo build --manifest-path runtime/wasm/Cargo.toml --locked --release --target wasm32-unknown-unknown
       - name: Bootstrap all five LLVM seeds and verify contracts, run and check cases
         run: |
           export LANG_GO="$RUNNER_TEMP/lang-go" LANG_RS="$PWD/impls/rust/target/debug/lang-cli"
           python native/verify.py
           python native/conformance.py
-      - name: Check every cart result in Node, Chromium and Wasmtime
+      - name: Check Wasm cart, runnable cases and five-way verification
         run: |
           python -m pip install wasmtime==51.0.0
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browsers"
@@ -194,6 +198,9 @@ jobs:
           export CHROMIUM="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)"
           export LANG_GO="$RUNNER_TEMP/lang-go" LANG_RS="$PWD/impls/rust/target/debug/lang-cli"
           python benchmarks/cart/wasm/verify.py
+          # 三宿主验证从源码重建的运行时，五路验证使用仓库随附版本。
+          LANG_WASM_RUNTIME="$PWD/runtime/wasm/target/wasm32-unknown-unknown/release/lang_rt.wasm" python runtime/wasm/check.py
+          python runtime/wasm/test_cli.py --all
       - uses: actions/upload-artifact@v4
         with:
           name: wasm-cart

@@ -1,0 +1,53 @@
+fn capture(n: int): fn(): int {
+    return fn(): int { return n }
+}
+
+struct Msg {
+    n: int
+}
+fn sendIt(ch: chan[Msg], n:int) {
+    send(ch, Msg{n:n})
+}
+fn retained() {
+    let ch = makeChan()
+    var start = Msg{n:1}
+    var saved = &start
+    let flags = {true: "yes", false: "no"}
+    var i = 0
+    while i < 1200 {
+        i += 1
+        for j in 0..32 {
+            var cur = Msg{n:i*100+j}
+            if i == 4 && j == 17 {
+                saved = &cur
+                go sendIt(ch, cur.n)
+                cur.n += 1
+            }
+            if j % 2 == 1 { continue }
+            if j == 30 { break }
+        }
+    }
+    println(saved.n, recv(ch), flags[false], flags[true])
+}
+
+fn main() {
+    retained()
+    let ids = {-1: 0}
+    let names = {"first": 1}
+    let alias = names
+    var last = capture(-1)
+    var sum = 0.0
+    for i in 0..5000 {
+        ids[i] = i + 1
+        names[str(i)] = i
+        if i == 257 { last = capture(i) }
+        if i % 2 == 1 { continue }
+        sum += 0.5
+    }
+    alias["10"] = 44
+    ids[4611686018427387904] = -4611686018427387905
+    let order = keys(names)
+    println(len(ids), ids[4999], ids[4611686018427387904])
+    println(len(names), order[0], order[11], names["10"], has(names, "4999"), has(names, "5000"))
+    println(last(), int(sum), -1073741825 + 1, 1073741823 + 1)
+}

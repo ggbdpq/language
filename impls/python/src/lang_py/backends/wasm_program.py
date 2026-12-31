@@ -1,0 +1,428 @@
+"""可执行 Core IR 直接生成 Wasm。值与帧由 lang_rt 维护，控制流由用户模块执行。"""
+
+from ..ir import nodes as ir
+from .wasm import leb, blob
+
+ABI = "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim".split()
+IDS = {entry[1:]: i for i, entry in enumerate(ABI)}
+
+
+def executable(prog: ir.Prog) -> bytes:
+    code = bytearray()
+    data = bytearray()
+    offsets = {}
+    bodies = []
+    locals_count = 0
+
+    def emit(*ops):
+        code.extend(ops)
+
+    def num(i):
+        emit(0x41)
+        code.extend(leb(i, True))
+
+    def key(s):
+        if s not in offsets:
+            offsets[s] = len(data)
+            raw = s.encode()
+            data.extend(len(raw).to_bytes(4, "little") + raw)
+        num(offsets[s])
+
+    def rt(fn):
+        emit(16, IDS[fn])
+
+    def get(i):
+        emit(32)
+        code.extend(leb(i))
+
+    def save():
+        nonlocal locals_count
+        emit(33)
+        code.extend(leb(locals_count))
+        locals_count += 1
+        return locals_count - 1
+
+    def invoke():
+        emit(17, 0, 0)
+        rt("leave")
+
+    def seq(items):
+        rt("list")
+        for item in items:
+            expr(item)
+            rt("append")
+
+    def call(e):
+        if e.builtin:
+            key(e.builtin)
+            seq(e.args)
+            rt("builtin")
+        elif e.method:
+            key(e.method.name)
+            seq([e.recv, *e.args])
+            rt("method")
+            invoke()
+        else:
+            if e.callee:
+                expr(e.callee)
+            else:
+                key(e.fn.name)
+                rt("get")
+            seq(e.args)
+            rt("enter")
+            invoke()
+
+    def bind(p, n):
+        if isinstance(p, ir.BindPat):
+            key(p.name)
+            get(n)
+            rt("define")
+            emit(26)
+        elif isinstance(p, ir.CtorPat):
+            for i, child in enumerate(p.subs):
+                get(n)
+                num(i)
+                rt("payload")
+                bind(child, save())
+
+    def match(e):
+        expr(e.scrut)
+        n = save()
+        for a in e.arms:
+            p = a.pat
+            if isinstance(p, ir.LitPat):
+                key("==")
+                get(n)
+                expr(p.val)
+                rt("binary")
+                rt("truth")
+            elif isinstance(p, ir.CtorPat):
+                get(n)
+                key(p.sym.name)
+                rt("tag")
+            else:
+                num(1)
+            emit(4, 127)
+            num(0)
+            rt("scope")
+            emit(26)
+            bind(p, n)
+            expr(a.body)
+            rt("unscope")
+            emit(5)
+        emit(0)
+        for _ in e.arms:
+            emit(11)
+
+    def expr(e):
+        if e is None:
+            num(0)
+        elif isinstance(e, ir.Const):
+            if e.kind == ir.ConstKind.BOOL:
+                num(int(e.b))
+                rt("boolean")
+            elif e.kind == ir.ConstKind.INT:
+                key(str(e.i64))
+                rt("int")
+            elif e.kind == ir.ConstKind.FLOAT:
+                key(str(e.f64))
+                rt("float")
+            else:
+                key(e.s)
+                rt("text")
+        elif isinstance(e, ir.LocalGet):
+            key(e.local.name)
+            rt("get")
+        elif isinstance(e, ir.FnGet):
+            key(e.name)
+            rt("get")
+        elif isinstance(e, ir.FnLit):
+            function(e.params, e.body)
+        elif isinstance(e, ir.Call):
+            call(e)
+        elif isinstance(e, ir.Ctor):
+            key(e.sym.name)
+            seq(e.args)
+            rt("variant")
+        elif isinstance(e, ir.Try):
+            expr(e.x)
+            n = save()
+            get(n)
+            rt("failed")
+            emit(4, 64)
+            get(n)
+            emit(15, 11)
+            get(n)
+            num(0)
+            rt("payload")
+        elif isinstance(e, ir.Unary) and e.op == "&" and isinstance(e.x, ir.LocalGet):
+            key(e.x.local.name)
+            rt("reference")
+        elif isinstance(e, ir.Unary):
+            key(e.op)
+            expr(e.x)
+            rt("unary")
+        elif isinstance(e, ir.Binary):
+            if e.op in ("&&", "||"):
+                expr(e.l)
+                rt("truth")
+                emit(4, 127)
+                if e.op == "&&":
+                    expr(e.r)
+                    emit(5)
+                    num(0)
+                    rt("boolean")
+                else:
+                    num(1)
+                    rt("boolean")
+                    emit(5)
+                    expr(e.r)
+                emit(11)
+            else:
+                key(e.op)
+                expr(e.l)
+                expr(e.r)
+                rt("binary")
+        elif isinstance(e, ir.Match):
+            match(e)
+        elif isinstance(e, ir.MapLit):
+            rt("dict")
+            for k, v in zip(e.keys, e.vals):
+                expr(k)
+                expr(v)
+                rt("put")
+        elif isinstance(e, ir.StructLit):
+            key(e.struct.name)
+            rt("dict")
+            for f in e.fields:
+                key(f.name)
+                rt("text")
+                expr(f.val)
+                rt("put")
+            rt("record")
+        elif isinstance(e, ir.SliceLit):
+            seq(e.elems)
+        elif isinstance(e, ir.Index):
+            expr(e.obj)
+            expr(e.idx)
+            rt("at")
+        elif isinstance(e, ir.Field):
+            expr(e.obj)
+            key(e.name)
+            rt("field")
+        elif isinstance(e, ir.Slice):
+            expr(e.obj)
+            expr(e.lo)
+            expr(e.hi)
+            rt("slice")
+        elif isinstance(e, ir.Range):
+            expr(e.lo)
+            expr(e.hi)
+            rt("range")
+        else:
+            raise ValueError(f"不支持 Wasm 表达式 {type(e).__name__}")
+
+    def assign(s):
+        t = s.target
+        local = isinstance(t, ir.LocalGet)
+        if local:
+            key(t.local.name)
+        elif isinstance(t, ir.Field):
+            expr(t.obj)
+            key(t.name)
+            rt("text")
+        elif isinstance(t, ir.Index):
+            expr(t.obj)
+            expr(t.idx)
+        else:
+            raise ValueError("不支持此赋值目标")
+        if s.op != "=":
+            k = save()
+            if not local:
+                obj = save()
+                get(obj)
+            get(k)
+            key(s.op if s.op == "+=" else s.op[:-1])
+            if not local:
+                get(obj)
+            get(k)
+            rt("get" if local else "at")
+        expr(s.val)
+        if s.op != "=":
+            rt("binary")
+        rt("assign" if local else "put")
+
+    def loop_head():
+        rt("mark")
+        base = save()
+        emit(2, 64, 3, 64)
+        get(base)
+        rt("reclaim")
+        emit(26)
+
+    def block(stmts, d=-1):
+        for s in stmts:
+            if isinstance(s, ir.Let):
+                key(s.local.name)
+                expr(s.init)
+                rt("define")
+            elif isinstance(s, ir.Assign):
+                assign(s)
+            elif isinstance(s, ir.Eval):
+                expr(s.x)
+            elif isinstance(s, ir.Return):
+                expr(s.val)
+                emit(15)
+                continue
+            elif isinstance(s, ir.If):
+                expr(s.cond)
+                rt("truth")
+                rt("scope")
+                emit(4, 64)
+                block(s.then, d + 1)
+                emit(5)
+                block(s.els, d + 1)
+                emit(11)
+                num(0)
+                rt("unscope")
+                emit(26)
+                continue
+            elif isinstance(s, ir.While):
+                loop_head()
+                expr(s.cond)
+                rt("truth")
+                emit(69, 13, 1)
+                num(0)
+                rt("scope")
+                emit(26)
+                block(s.body, 0)
+                num(0)
+                rt("unscope")
+                emit(26)
+                emit(12, 0, 11, 11)
+                continue
+            elif isinstance(s, ir.ForIn):
+                expr(s.iter)
+                rt("iter")
+                it = save()
+                loop_head()
+                get(it)
+                rt("advance")
+                emit(69, 13, 1)
+                num(0)
+                rt("scope")
+                emit(26)
+                key(s.var.name)
+                get(it)
+                rt("current")
+                rt("define")
+                emit(26)
+                block(s.body, 0)
+                num(0)
+                rt("unscope")
+                emit(26)
+                emit(12, 0, 11, 11)
+                continue
+            elif isinstance(s, (ir.Break, ir.Continue)):
+                for _ in range(d + 1):
+                    num(0)
+                    rt("unscope")
+                    emit(26)
+                emit(12)
+                code.extend(leb(d + isinstance(s, ir.Break)))
+                continue
+            elif isinstance(s, ir.Spawn):
+                key(s.fn.name)
+                rt("get")
+                seq(s.args)
+                rt("enter")
+                invoke()
+            elif isinstance(s, ir.FnDef):
+                key(s.fn.name)
+                function(s.fn.params, s.fn.body)
+                rt("define")
+            else:
+                raise ValueError(f"不支持 Wasm 语句 {type(s).__name__}")
+            emit(26)
+
+    def finish():
+        bodies.append(
+            blob(
+                bytes([1])
+                + leb(locals_count)
+                + bytes([127])
+                + code
+                + bytes([65, 0, 11])
+            )
+        )
+
+    def function(params, stmts):
+        nonlocal code, locals_count
+        outer, saved = code, locals_count
+        code, locals_count = bytearray(), 0
+        for i, p in enumerate(params):
+            key(p.name)
+            num(i)
+            rt("arg")
+            rt("define")
+            emit(26)
+        block(stmts)
+        finish()
+        code, locals_count = outer, saved
+        num(len(bodies) - 1)
+        rt("closure")
+
+    rt("reset")
+    emit(26)
+    for fn in prog.fns:
+        if fn.extern:
+            raise ValueError("缺少 extern 能力 " + fn.name)
+        key(fn.recv.typ.sym.name + "." + fn.name if fn.recv else fn.name)
+        function([fn.recv, *fn.params] if fn.recv else fn.params, fn.body)
+        rt("define")
+        emit(26)
+    block(prog.globals)
+    key("main")
+    rt("get")
+    rt("list")
+    rt("enter")
+    invoke()
+    emit(26)
+    finish()
+    if len(data) > 65536:
+        raise ValueError("Wasm 常量区超过 64 KiB")
+    n = len(bodies)
+    mod = bytearray([0, 97, 115, 109, 1, 0, 0, 0])
+
+    def section(t, b):
+        mod.append(t)
+        mod.extend(blob(b))
+
+    section(
+        1,
+        bytes([4]) + b"".join(bytes([96, i] + [127] * i + [1, 127]) for i in range(4)),
+    )
+
+    def imp(s, kind):
+        return blob(b"lang") + blob(s.encode()) + bytes(kind)
+
+    imports = b"".join(imp(a[1:], [0, int(a[0])]) for a in ABI)
+    section(
+        2,
+        leb(len(ABI) + 2)
+        + imports
+        + imp("memory", [2, 0, 1])
+        + imp("pool", [3, 127, 0]),
+    )
+    section(3, leb(n) + bytes(n))
+    section(4, bytes([1, 112, 0]) + leb(n))
+    section(7, bytes([1]) + blob(b"main") + bytes([0]) + leb(len(ABI) + n - 1))
+    section(
+        9,
+        bytes([1, 0, 65, 0, 11])
+        + leb(n)
+        + b"".join(leb(len(ABI) + i) for i in range(n)),
+    )
+    section(10, leb(n) + b"".join(bodies))
+    section(11, bytes([1, 0, 35, 0, 11]) + blob(data))
+    return bytes(mod)

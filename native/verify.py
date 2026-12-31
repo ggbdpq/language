@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 
+EXE = ".exe" if os.name == "nt" else ""
 HERE = Path(__file__).resolve().parent
 IMPL = HERE.parent / "impls"
 os.environ["LANG_GO_NATIVE_HOME"] = str(HERE)
@@ -55,8 +56,10 @@ traps = {
     'println(jsonParse("[1,]"))': 'invalid JSON',
     'println(jsonStringify({1: "x"}))': 'JSON object key must be string',
 }
+P0 = HERE.parent / "benchmarks/p0"
 checks = [
     ((HERE / "example/main.lang-go").read_text(), "42 1 0\n"),
+    ((P0 / "main.lang-go").read_text(encoding="utf-8"), (P0 / "stdout.txt").read_text(encoding="utf-8")),
     ("""fn add(x: int, b: int): int => x + b
 fn index(i: int, n: int): int requires i >= 0, i < n { return i }
 fn main() {
@@ -122,11 +125,11 @@ def verify(host, command, path):
         same(ir, (out / f"stage{i}.ll").read_bytes(), f"stage{i}")
     # 改变输入验证自举编译器不是只会回放自己的 IR。
     changed = (HERE / "compiler.lang-go").read_bytes() + b"\nfn extra(): int => 73\n"
-    if b"define i64 @lg_extra()" not in run([out / "compiler"], path, input_data=changed):
+    if b"define i64 @lg_extra()" not in run([out / ("compiler" + EXE)], path, input_data=changed):
         raise AssertionError("compiler ignored appended function")
     hashes = [sha256(ir).hexdigest()]
     main = path / "main.lang-go"
-    executable = path / "out/main"
+    executable = path / ("out/main" + EXE)
     ll = path / "out/main.ll"
     for i, (src, want) in enumerate(checks):
         main.write_text(src)

@@ -40,6 +40,8 @@ lang-go build        # 生成 out/main.go（Go）
 lang-go build js     # 生成 out/main.mjs（JS）
 lang-go fmt          # 格式化
 lang-go verify       # 全管线 + 四路差分验证
+lang-go build wasm   # 生成 out/main.wasm
+lang-go verify --wasm --json  # 将 Wasm 加入差分验证
 ```
 
 ## 表达式函数与管道
@@ -94,9 +96,9 @@ fn main() {
 | `lang-go check --json` | 静态检查（稳定码 + ruleId） |
 | `lang-go fmt` | 格式化（幂等 + 注释 100% 保留） |
 | `lang-go build [js]` | 转译到 Go / JS |
-| `build wasm` | 五套编译器都能生成独立的 `out/main.wasm`，见 [购物车验证与性能](benchmarks/cart/wasm/README.md)、[调用接口](specs/wasm.md)和 [Go 标量示例](impls/go/examples/wasm/README.md) |
+| `build wasm` | 五套编译器均生成 `out/main.wasm`。函数库可独立调用，带输出的程序使用[共享运行时](runtime/wasm/README.md)。另见 [购物车验证与性能](benchmarks/cart/wasm/README.md)、[调用接口](specs/wasm.md)和 [Go 标量示例](impls/go/examples/wasm/README.md) |
 | `lang-go fix --safe` | 机械安全修复（事务闭环） |
-| `lang-go verify [--json]` | 全管线 + 四路差分验证 |
+| `lang-go verify [目录] [--json] [--wasm]` | 默认 AST、IR、Go、JS 四路。`--wasm` 加入第五路，见[运行器契约](specs/runner-contract.md) |
 | `lang-go inspect ... --json` | 语义图查询（symbols/callers/impact/effects…） |
 | `lang-go refactor ... --json` | 语义重构（rename / organize imports / safe remove） |
 | `lang-go dump ... --json` | AST / HIR / IR 输出 |

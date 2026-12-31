@@ -252,6 +252,7 @@ internal static class Commands
     internal static int CmdVerify(IReadOnlyList<string> args)
     {
         string dir = Positional(args);
+        bool wasm = HasFlag(args, "--wasm");
         var driver = new DefaultVerifyDriver(
             runAst: ctx =>
             {
@@ -269,12 +270,16 @@ internal static class Commands
                 return r.IsOk
                     ? ExecResult<RunOutput>.Ok(new RunOutput(sink.ToString(), "", 0))
                     : ExecResult<RunOutput>.Err(ExecError.Fail(r.Error!.Message));
-            });
+            })
+        {
+            WasmCompiler = wasm ? (hir, analysis) => new Wasm(hir, analysis).Generate() : null
+        };
         var report = VerifyEngine.Verify(dir, driver);
         if (HasFlag(args, "--json"))
         {
             Out.PrintJson(new Out.VerifyEnvelope
             {
+                Wasm = wasm,
                 Passed = report.Passed,
                 FailedStage = report.FailedStage() is { } fs ? StageText(fs) : null,
                 Stages = [.. report.Stages.Select(s => new Out.VerifyStageDto
@@ -305,7 +310,7 @@ internal static class Commands
 
             Console.WriteLine(report.FailedStage() is { } failed
                 ? $"验证失败: {StageText(failed)}"
-                : "验证通过");
+                : wasm ? "五路验证通过（含 Wasm）" : "验证通过");
         }
 
         return report.Passed ? 0 : 1;

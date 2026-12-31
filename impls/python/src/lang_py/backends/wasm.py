@@ -26,6 +26,16 @@ def blob(b: bytes | bytearray) -> bytes:
 
 
 def compile_wasm(prog: ir.Prog) -> bytes:
+    try:
+        return library(prog)
+    except (ValueError, KeyError):
+        if not prog.main:
+            raise
+    from .wasm_program import executable
+    return executable(prog)
+
+
+def library(prog: ir.Prog) -> bytes:
     if prog.globals or not prog.fns:
         raise ValueError("需要无全局变量的顶层函数")
     funcs = {fn.name: i for i, fn in enumerate(prog.fns)}

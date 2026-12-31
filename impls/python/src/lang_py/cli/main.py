@@ -66,7 +66,7 @@ def usage() -> None:
   lang-go-py refactor rename|organize-imports|safe-remove [--symbol N] [--to NAME]
                         [--apply] [--json]
                         语义级重构（SymbolId + 引用集，禁止 Regex）；默认只报编辑，--apply 落盘+验证闭环
-  lang-go-py verify [--json]
+  lang-go-py verify [目录] [--json] [--wasm]
                         全管线验证（parse→…→多路差分一致）+ conformance 套件同为 runner contract 入口
   lang-go-py fmt        就地格式化当前目录 .lang-go
   lang-go-py bootstrap | build llvm | build native | check --contracts
@@ -610,10 +610,12 @@ def _p_to_precond(p: dict):
 def run_verify(args: list[str]) -> int:
     kind = "verify"
     as_json = _has_flag(args, "--json")
-    r = verify_dir(".")
+    directory = next((arg for arg in args if not arg.startswith("-")), ".")
+    r = verify_dir(directory, wasm="--wasm" in args)
     if as_json:
         out = {"schemaVersion": SCHEMA_VERSION, "toolVersion": TOOL_VERSION,
                "kind": kind, "success": r.success,
+               **({"wasm": True} if "--wasm" in args else {}),
                "stages": [{"stage": s.name, "ok": s.ok,
                            **({"skipped": True} if s.skipped else {}),
                            **({"note": s.note} if s.note else {})} for s in r.stages]}
@@ -630,7 +632,7 @@ def run_verify(args: list[str]) -> int:
                 line += " — " + st.note
             print(line)
         if r.success:
-            print("验证通过：多路执行一致")
+            print("验证通过：五路执行一致（含 Wasm）" if "--wasm" in args else "验证通过：多路执行一致")
     return 0 if r.success else 1
 
 

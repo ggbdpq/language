@@ -15,20 +15,7 @@ func (f *function) expr(e ir.Expr) {
 	case *ir.LocalGet:
 		f.get(f.slot(v.Local))
 	case *ir.Unary:
-		switch {
-		case v.Op == ir.OpNot:
-			f.expr(v.X)
-			f.emit(0x45)
-		case v.Op == ir.OpNeg && v.X.Typ().Kind == types.KFloat:
-			f.expr(v.X)
-			f.emit(0x9a)
-		case v.Op == ir.OpNeg:
-			f.integer(0)
-			f.expr(v.X)
-			f.emit(sub)
-		default:
-			f.fail("不支持一元 %s", v.Op)
-		}
+		f.unary(v)
 	case *ir.Binary:
 		f.binary(v.Op, v.L, v.R)
 	case *ir.Field:
@@ -47,6 +34,23 @@ func (f *function) expr(e ir.Expr) {
 		}
 	default:
 		f.fail("不支持表达式 %T", e)
+	}
+}
+
+func (f *function) unary(v *ir.Unary) {
+	switch {
+	case v.Op == ir.OpNot:
+		f.expr(v.X)
+		f.emit(0x45)
+	case v.Op == ir.OpNeg && v.X.Typ().Kind == types.KFloat:
+		f.expr(v.X)
+		f.emit(0x9a)
+	case v.Op == ir.OpNeg:
+		f.integer(0)
+		f.expr(v.X)
+		f.emit(sub)
+	default:
+		f.fail("不支持一元 %s", v.Op)
 	}
 }
 

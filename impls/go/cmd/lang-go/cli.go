@@ -6,6 +6,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -79,9 +80,16 @@ func runNative(mode string) int {
 		return 1
 	}
 
-	// 固定 Node 入口，mode 仅来自下方白名单；不启动 shell。
+	// LANG_GO_NATIVE_HOME 是用户显式信任的工具安装目录。限制脚本在解析后的目录内。
+	realHome, err := filepath.EvalSymlinks(home)
+	if err != nil || filepath.Dir(driver) != filepath.Clean(realHome) {
+		fmt.Fprintln(os.Stderr, "driver.mjs 必须位于原生工具目录内")
+		return 1
+	}
+
+	// 固定 Node 入口，-- 终止选项解析，mode 仅来自下方白名单，不启动 shell。
 	args := []string{"--", driver, "go", mode, self}
-	cmd := exec.Command("node", args...) // #nosec G204 -- trusted absolute tool home, fixed operation names
+	cmd := exec.CommandContext(context.Background(), "node", args...) // #nosec G204 G702 -- validated absolute driver, no shell, fixed operations
 
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
@@ -196,13 +204,13 @@ func usage() {
   lang-go refactor rename|organize-imports|safe-remove [--symbol N] [--to NAME]
                      [--apply] [--json]
                      语义级重构（SymbolId + 引用集，禁止 Regex）；默认只报编辑，--apply 落盘+验证闭环
-  lang-go verify [--json]
-                     全管线验证（parse→…→四路差分一致）+ conformance 套件同为 runner contract 入口
+  lang-go verify [目录] [--json] [--wasm]
+                     默认四路差分验证，--wasm 增加 Wasm 第五路
   lang-go fmt        就地格式化当前目录 .lang-go
   lang-go build      语义检查后写 out/main.go（build js 写 out/main.mjs）
   lang-go bootstrap | build llvm | build native | check --contracts
   lang-go build wasm [--no-opt]
-                     检查纯函数与除数，直接写 out/main.wasm（--no-opt 关闭优化）
+                     生成函数库或可执行程序 out/main.wasm（--no-opt 关闭函数库优化）
   lang-go bind       生成 extern "go" 声明草案（bind.d/）
   lang-go version    版本
 
@@ -246,7 +254,7 @@ func buildWasm(prog []syntax.Stmt, p *ir.Prog, optimize bool) int {
 		return 1
 	}
 
-	fmt.Printf("out/main.wasm（%d 字节，%d 个导出函数）\n", len(data), len(p.Fns))
+	fmt.Printf("out/main.wasm（%d 字节）\n", len(data))
 
 	return 0
 }
@@ -1051,17 +1059,28 @@ func runVerify(args []string) int {
 	kind := "verify"
 	asJSON := hasFlag(args, "--json")
 
-	r := conformance.VerifyDir(".")
+	wasm := hasFlag(args, "--wasm")
+	dir := "."
+
+	for _, arg := range args {
+		if !strings.HasPrefix(arg, "-") {
+			dir = arg
+			break
+		}
+	}
+
+	r := conformance.VerifyProgram(dir, wasm)
 	if asJSON {
 		printJSON(struct {
 			SchemaVersion string              `json:"schemaVersion"`
 			ToolVersion   string              `json:"toolVersion"`
 			Kind          string              `json:"kind"`
 			Success       bool                `json:"success"`
+			Wasm          bool                `json:"wasm,omitempty"`
 			Stages        []conformance.Stage `json:"stages"`
 			StdoutBytes   int                 `json:"stdoutBytes,omitempty"`
 			ExitCode      int                 `json:"exitCode,omitempty"`
-		}{contract.SchemaVersion, contract.ToolVersion, kind, r.Success, r.Stages, r.StdoutBytes, r.ExitCode})
+		}{contract.SchemaVersion, contract.ToolVersion, kind, r.Success, wasm, r.Stages, r.StdoutBytes, r.ExitCode})
 	} else {
 		for _, st := range r.Stages {
 			mark := "ok  "
@@ -1079,7 +1098,9 @@ func runVerify(args []string) int {
 			fmt.Println(line)
 		}
 
-		if r.Success {
+		if r.Success && wasm {
+			fmt.Println("验证通过：五路执行一致（AST / IR / Go / JS / Wasm）")
+		} else if r.Success {
 			fmt.Println("验证通过：四路执行一致（AST Oracle / IR 解释器 / →Go / →JS）")
 		}
 	}

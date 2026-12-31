@@ -154,12 +154,14 @@ class Function:
             return left and right
         elif isinstance(s, (I.While, I.ForIn)):
             saved = self.cells.copy()
+            if isinstance(s, I.ForIn):
+                it = self.call("iter", self.expr(s.iter))
+            mark = self.call("mark")
+            self.lines.append("while true {")
+            self.effect("reclaim", mark)
             if isinstance(s, I.While):
-                self.lines.append("while true {")
                 self.lines.append(f"if {self.call('truth', self.expr(s.cond))} == 0 {{ break }}")
             else:
-                it = self.call("iter", self.expr(s.iter))
-                self.lines.append("while true {")
                 item = self.call("next", it)
                 self.lines.append(f"if {item} == 0 {{ break }}")
                 self.bind(s.var, item)

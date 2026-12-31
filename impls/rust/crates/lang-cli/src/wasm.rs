@@ -1,4 +1,4 @@
-//! 从本地带类型的 HIR 生成无导入模块，在降低到无类型操作数栈前计算字段布局。
+//! 从本地带类型的 HIR 生成独立函数库或可执行模块，在降低到无类型操作数栈前计算字段布局。
 use lang_core::TypeId;
 use lang_hir::{
     AssignOp as A, BinaryOp as B, HirExpr as E, HirFn, HirPat, HirProg, HirStmt as S, LitKind,
@@ -410,7 +410,15 @@ impl Function<'_> {
     }
 }
 
+mod program;
 pub fn generate(prog: &HirProg, a: &Analysis) -> Res<Vec<u8>> {
+    match library(prog, a) {
+        Err(_) if prog.main.is_some() => program::generate(prog, a),
+        result => result,
+    }
+}
+
+fn library(prog: &HirProg, a: &Analysis) -> Res<Vec<u8>> {
     if !prog.globals.is_empty() || prog.fns.is_empty() {
         return Err("需要无全局变量的顶层函数".into());
     }

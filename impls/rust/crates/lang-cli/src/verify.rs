@@ -1,4 +1,4 @@
-//! `verify [dir] [--json]`：lang-verify 九段管线 + 报告打印。
+//! `verify [dir] [--json] [--wasm]`：lang-verify 九段管线 + 报告打印。
 //!
 //! 装载缺口绕行（登记于 status）：lang-verify 的管线合并语句流保留 `import`
 //! 语句，AST 解释器对 Import 拒执行——`ImportStripExec` 薄包装（ExecDriver
@@ -20,9 +20,23 @@ use crate::out::{envelope, print_json};
 /// DefaultExec 薄包装：AST 执行段剥除 import 语句（其余段零改动透传）。
 struct ImportStripExec {
     inner: DefaultExec,
+    wasm: bool,
 }
 
 impl ExecDriver for ImportStripExec {
+    fn compile_wasm(
+        &self,
+        hir: &lang_hir::HirProg,
+        analysis: &lang_semantic::Analysis,
+    ) -> Result<Option<Vec<u8>>, String> {
+        if !self.wasm {
+            return Ok(None);
+        }
+        if hir.main.is_none() {
+            return Err("Wasm 缺少入口 main".into());
+        }
+        crate::wasm::generate(hir, analysis).map(Some)
+    }
     fn run_ast(&mut self, ctx: &ExecContext<'_>) -> Result<RunOutput, ExecError> {
         let stripped: Vec<Stmt> = ctx
             .stmts
@@ -54,12 +68,25 @@ impl ExecDriver for ImportStripExec {
     }
 }
 
-/// `verify [dir] [--json]`。退出码：报告 passed（含 Skipped）= 0，否则 1。
+/// `verify [dir] [--json] [--wasm]`。显式启用 Wasm 时，缺失任何一条执行路都要失败。
 pub fn cmd_verify(args: &[String]) -> i32 {
     let dir = positional(args);
-    let report = verify_dir(Path::new(&dir));
+    let wasm = has_flag(args, "--wasm");
+    let mut report = verify_dir(Path::new(&dir), wasm);
+    if wasm && report.passed() {
+        for (_, outcome) in &mut report.stages {
+            if let StageOutcome::Skipped(reason) = outcome {
+                *outcome = StageOutcome::Failed(format!("五路验证缺少执行阶段: {reason}"));
+                break;
+            }
+        }
+    }
     if has_flag(args, "--json") {
-        print_json(&report_json(&report));
+        let mut value = report_json(&report);
+        if wasm {
+            value["wasm"] = json!(true)
+        }
+        print_json(&value);
     } else {
         for (stage, outcome) in &report.stages {
             match outcome {
@@ -70,6 +97,7 @@ pub fn cmd_verify(args: &[String]) -> i32 {
         }
         match report.failed_stage() {
             Some(s) => println!("验证失败: {}", s.as_str()),
+            None if wasm => println!("五路验证通过（含 Wasm）"),
             None => println!("验证通过"),
         }
     }
@@ -77,12 +105,13 @@ pub fn cmd_verify(args: &[String]) -> i32 {
 }
 
 /// lang_verify::verify 的包装（装载失败同样归 Parse 段报告）。
-fn verify_dir(dir: &Path) -> VerifyReport {
+fn verify_dir(dir: &Path, wasm: bool) -> VerifyReport {
     match VerifyInput::from_dir(dir) {
         Ok(input) => run_pipeline(
             &input,
             &mut ImportStripExec {
                 inner: DefaultExec::new(),
+                wasm,
             },
         ),
         Err(msg) => VerifyReport {

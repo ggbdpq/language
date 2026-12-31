@@ -1,5 +1,4 @@
-// 扩展值 ABI：i64 是进程内槽号，0 只表示 unit/迭代结束。
-// 除编译器生成的字符串常量外，所有跨界值都按槽号检查，不暴露地址。
+// 扩展值 ABI：负数表示小整数，正数为进程内槽号，0 表示 unit/迭代结束。
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -11,30 +10,39 @@
 #include <numeric>
 #include <string>
 #include <vector>
+#include <memory>
+#include <unordered_map>
+#include <variant>
 
 using W = int64_t;
 using std::string;
 using std::vector;
 enum Kind { Unit, Int, Real, Bool, Text, List, Map, Record, Variant, Cell, Ref,
             Closure, Range, Iter, Channel };
+using Key = std::variant<W, bool, string>;
+using Index = std::unordered_map<Key, size_t>;
 struct Value {
     Kind kind;
     W n = 0, end = 0;
     double real = 0;
     string text;
     vector<W> keys, items;
-    explicit Value(Kind k) : kind(k) {}
+    std::shared_ptr<Index> index;
+    explicit Value(Kind k, W value = 0) : kind(k), n(value) {}
 };
 
-static std::deque<Value> heap{Value(Unit)};
+// 负数编码有符号 63 位立即数，超出范围的整数仍保留完整 i64。
+constexpr W bias = W(1) << 62;
+static std::deque<Value> heap{Value(Unit), Value(Bool), Value(Bool, 1)};
 
 [[noreturn]] static void fail(const string &s) {
     std::fprintf(stderr, "%s\n", s.c_str());
     std::exit(1);
 }
 static W make(Kind k, W n = 0) {
-    heap.emplace_back(k);
-    heap.back().n = n;
+    if (k == Int && n >= -bias && n < bias) return n - bias;
+    if (k == Bool) return n ? 2 : 1;
+    heap.emplace_back(k, n);
     return W(heap.size() - 1);
 }
 static Value &val(W id) {
@@ -46,6 +54,8 @@ static Value &as(W id, Kind k) {
     if (v.kind != k) fail("unexpected value type");
     return v;
 }
+static W number(W id) { return id < 0 ? id + bias : as(id, Int).n; }
+static Kind kind(W id) { return id < 0 ? Int : val(id).kind; }
 static W at(W id, W index) {
     auto &a = val(id).items;
     if (index < 0 || uint64_t(index) >= a.size()) fail("index out of bounds");
@@ -68,14 +78,14 @@ static W variant(const string &tag, vector<W> payload = {}) {
     return v;
 }
 static W copyValue(W id) {
-    if (!id || val(id).kind != Record) return id;
+    if (id <= 0 || val(id).kind != Record) return id;
     W out = make(Record);
     val(out) = val(id);
     for (W &item : val(out).items) item = copyValue(item);
     return out;
 }
 static W deref(W id) {
-    return val(id).kind == Ref ? as(val(id).n, Cell).n : id;
+    return kind(id) == Ref ? as(val(id).n, Cell).n : id;
 }
 
 static int hexDigit(char c) {
@@ -120,6 +130,7 @@ static W parseInteger(const string &s) {
     return n;
 }
 static bool equal(W a, W b) {
+    if (a < 0 || b < 0) return a == b;
     auto &l = val(a), &r = val(b);
     if (l.kind != r.kind) return false;
     switch (l.kind) {
@@ -133,18 +144,69 @@ static bool equal(W a, W b) {
     }
 }
 static bool less(W a, W b) {
+    if (kind(a) == Int) return number(a) < number(b);
     auto &l = val(a), &r = as(b, l.kind);
     if (l.kind == Text) return l.text < r.text;
     if (l.kind == Real) return l.real < r.real;
-    return as(a, Int).n < r.n;
+    fail("invalid comparison");
 }
-static size_t lookup(const Value &v, W key) {
+static Key mapKey(W id) {
+    switch (kind(id)) {
+    case Int: return number(id);
+    case Text: return val(id).text;
+    case Bool: return bool(val(id).n);
+    default: fail("invalid map key");
+    }
+}
+// 小映射和结构体直接扫描。索引只记录位置，迭代顺序由 keys 决定。
+static size_t lookup(Value &v, W key) {
+    if (v.kind == Map && v.keys.size() >= 16) {
+        if (!v.index) {
+            v.index = std::make_shared<Index>();
+            for (size_t i = 0; i < v.keys.size(); ++i)
+                v.index->emplace(mapKey(v.keys[i]), i);
+        }
+        auto it = v.index->find(mapKey(key));
+        return it == v.index->end() ? v.keys.size() : it->second;
+    }
     for (size_t i = 0; i < v.keys.size(); ++i)
         if (equal(v.keys[i], key)) return i;
     return v.keys.size();
 }
 
 extern "C" {
+// 循环头是安全点。旧槽位（包括调用者的临时值和迭代器）不移动。
+// 只复制被旧对象引用的新增值。先登记新编号，避免共享引用和环被重复复制。
+W lg_v_mark() { return W(heap.size()); }
+W lg_v_reclaim(W base) {
+    static size_t next = 512;
+    // 内层回收不能持续推迟外层回收。
+    static W lastBase = 0;
+    if (heap.size() < size_t(base) + 512 || (heap.size() < next && base >= lastBase)) return 0;
+    lastBase = base;
+    vector<W> forwarded(heap.size() - size_t(base));
+    std::deque<Value> live;
+    auto visit = [&](W &id) {
+        if (id < base) return;
+        auto &dst = forwarded[size_t(id - base)];
+        if (!dst) {
+            dst = base + W(live.size());
+            live.push_back(std::move(val(id)));
+        }
+        id = dst;
+    };
+    auto scan = [&](Value &v) {
+        if (v.kind == Cell || v.kind == Ref) visit(v.n);
+        for (auto &k : v.keys) visit(k);
+        for (auto &x : v.items) visit(x);
+    };
+    for (W i = 0; i < base; ++i) scan(heap[size_t(i)]);
+    for (size_t i = 0; i < live.size(); ++i) scan(live[i]);
+    heap.erase(heap.begin() + base, heap.end());
+    for (auto &v : live) heap.emplace_back(std::move(v));
+    next = heap.size() + std::max<size_t>(512, heap.size() / 2);
+    return 0;
+}
 W lg_v_integer(W n) { return make(Int, n); }
 W lg_v_boolean(W n) { return make(Bool, !!n); }
 W lg_v_truth(W id) { return as(id, Bool).n; }
@@ -192,12 +254,13 @@ W lg_v_set(W obj, W key, W value) {
     auto &v = val(deref(obj));
     W item = copyValue(value);
     if (v.kind == List) {
-        W i = as(key, Int).n;
+        W i = number(key);
         if (i < 0 || uint64_t(i) >= v.items.size()) fail("index out of bounds");
         v.items[size_t(i)] = item;
     } else if (v.kind == Map || v.kind == Record) {
         auto i = lookup(v, key);
         if (i == v.keys.size()) {
+            if (v.index) v.index->emplace(mapKey(key), i);
             v.keys.push_back(key);
             v.items.push_back(item);
         } else v.items[i] = item;
@@ -207,9 +270,9 @@ W lg_v_set(W obj, W key, W value) {
 W lg_v_get(W obj, W key) {
     W id = deref(obj);
     auto &v = val(id);
-    if (v.kind == List) return at(id, as(key, Int).n);
+    if (v.kind == List) return at(id, number(key));
     if (v.kind == Text) {
-        size_t i = offset(v.text, as(key, Int).n);
+        size_t i = offset(v.text, number(key));
         if (i == v.text.size()) fail("string index out of bounds");
         return text(v.text.substr(i, nextByte(v.text, i) - i));
     }
@@ -219,7 +282,7 @@ W lg_v_get(W obj, W key) {
     return v.items[i];
 }
 W lg_v_slice(W obj, W lo, W hi) {
-    W a = as(lo, Int).n, b = as(hi, Int).n;
+    W a = number(lo), b = number(hi);
     if (a < 0 || a > b) fail("invalid slice");
     auto &v = val(deref(obj));
     if (v.kind == Text) {
@@ -232,8 +295,8 @@ W lg_v_slice(W obj, W lo, W hi) {
     return result;
 }
 W lg_v_range(W lo, W hi) {
-    W id = make(Range, as(lo, Int).n);
-    val(id).end = as(hi, Int).n;
+    W id = make(Range, number(lo));
+    val(id).end = number(hi);
     return id;
 }
 W lg_v_iter(W obj) {
@@ -261,7 +324,7 @@ W lg_v_next(W id) {
 
 W lg_v_not(W x) { return make(Bool, !as(x, Bool).n); }
 W lg_v_neg(W x) {
-    return val(x).kind == Real ? real(-val(x).real) : make(Int, W(0ULL - uint64_t(as(x, Int).n)));
+    return kind(x) == Real ? real(-val(x).real) : make(Int, W(0ULL - uint64_t(number(x))));
 }
 W lg_v_eq(W a, W b) { return make(Bool, equal(a, b)); }
 W lg_v_ne(W a, W b) { return make(Bool, !equal(a, b)); }
@@ -270,7 +333,7 @@ W lg_v_gt(W a, W b) { return make(Bool, less(b, a)); }
 W lg_v_le(W a, W b) { return make(Bool, less(a, b) || equal(a, b)); }
 W lg_v_ge(W a, W b) { return make(Bool, less(b, a) || equal(a, b)); }
 W lg_v_add(W a, W b) {
-    switch (val(a).kind) {
+    switch (kind(a)) {
     case Text: return text(val(a).text + as(b, Text).text);
     case Real: return real(val(a).real + as(b, Real).real);
     case List: {
@@ -279,47 +342,47 @@ W lg_v_add(W a, W b) {
         for (auto x : as(b, List).items) lg_v_append(id, x);
         return id;
     }
-    default: return make(Int, W(uint64_t(as(a, Int).n) + uint64_t(as(b, Int).n)));
+    default: return make(Int, W(uint64_t(number(a)) + uint64_t(number(b))));
     }
 }
 W lg_v_extend(W a, W b) {
-    if (val(a).kind != List) return lg_v_add(a, b);
+    if (kind(a) != List) return lg_v_add(a, b);
     auto &items = as(b, List).items;
     size_t n = items.size();
     for (size_t i = 0; i < n; ++i) lg_v_append(a, items[i]);
     return a;
 }
 W lg_v_sub(W a, W b) {
-    if (val(a).kind == Real) return real(val(a).real - as(b, Real).real);
-    return make(Int, W(uint64_t(as(a, Int).n) - uint64_t(as(b, Int).n)));
+    if (kind(a) == Real) return real(val(a).real - as(b, Real).real);
+    return make(Int, W(uint64_t(number(a)) - uint64_t(number(b))));
 }
 W lg_v_mul(W a, W b) {
-    if (val(a).kind == Real) return real(val(a).real * as(b, Real).real);
-    return make(Int, W(uint64_t(as(a, Int).n) * uint64_t(as(b, Int).n)));
+    if (kind(a) == Real) return real(val(a).real * as(b, Real).real);
+    return make(Int, W(uint64_t(number(a)) * uint64_t(number(b))));
 }
 W lg_v_div(W a, W b) {
-    if (val(a).kind == Real) return real(val(a).real / as(b, Real).real);
-    W x = as(a, Int).n, y = as(b, Int).n;
+    if (kind(a) == Real) return real(val(a).real / as(b, Real).real);
+    W x = number(a), y = number(b);
     if (!y) fail("division by zero");
     return make(Int, x == INT64_MIN && y == -1 ? x : x / y);
 }
 W lg_v_rem(W a, W b) {
-    W x = as(a, Int).n, y = as(b, Int).n;
+    W x = number(a), y = number(b);
     if (!y) fail("division by zero");
     return make(Int, y == -1 ? 0 : x % y);
 }
-W lg_v_and(W a, W b) { return make(Int, as(a, Int).n & as(b, Int).n); }
-W lg_v_or(W a, W b) { return make(Int, as(a, Int).n | as(b, Int).n); }
-W lg_v_xor(W a, W b) { return make(Int, as(a, Int).n ^ as(b, Int).n); }
+W lg_v_and(W a, W b) { return make(Int, number(a) & number(b)); }
+W lg_v_or(W a, W b) { return make(Int, number(a) | number(b)); }
+W lg_v_xor(W a, W b) { return make(Int, number(a) ^ number(b)); }
 W lg_v_shl(W a, W b) {
-    W n = as(b, Int).n;
+    W n = number(b);
     if (n < 0 || n > 63) fail("shift out of bounds");
-    return make(Int, W(uint64_t(as(a, Int).n) << n));
+    return make(Int, W(uint64_t(number(a)) << n));
 }
 W lg_v_shr(W a, W b) {
-    W n = as(b, Int).n;
+    W n = number(b);
     if (n < 0 || n > 63) fail("shift out of bounds");
-    return make(Int, as(a, Int).n >> n);
+    return make(Int, number(a) >> n);
 }
 } // extern "C"
 
@@ -363,7 +426,7 @@ static string decimal(double n, bool json) {
 static vector<size_t> keyOrder(const Value &v) {
     vector<size_t> order(v.keys.size());
     std::iota(order.begin(), order.end(), 0);
-    for (W k : v.keys) if (val(k).kind != Text) fail("JSON object key must be string");
+    for (W k : v.keys) if (kind(k) != Text) fail("JSON object key must be string");
     std::sort(order.begin(), order.end(), [&](size_t i, size_t j) {
         return val(v.keys[i]).text < val(v.keys[j]).text;
     });
@@ -374,7 +437,9 @@ static vector<size_t> keyOrder(const Value &v) {
 static string format(W id, bool json = false, int depth = 0) {
     if (depth > 256) fail("value nesting too deep");
     if (!id) return "()";
-    auto &v = val(deref(id));
+    id = deref(id);
+    if (id < 0) return std::to_string(number(id));
+    auto &v = val(id);
     string out, close;
     vector<size_t> order;
     switch (v.kind) {
@@ -533,8 +598,9 @@ W lg_v_b_println(W args) {
     return 0;
 }
 W lg_v_b_str(W args) { return text(format(at(args, 0))); }
-W lg_v_b_char(W args) { return text(utf8(as(at(args, 0), Int).n)); }
+W lg_v_b_char(W args) { return text(utf8(number(at(args, 0)))); }
 W lg_v_b_int(W args) {
+    if (at(args, 0) < 0) return at(args, 0);
     auto &v = val(at(args, 0));
     if (v.kind == Int) return at(args, 0);
     if (v.kind == Text) return make(Int, parseInteger(v.text));
@@ -543,10 +609,11 @@ W lg_v_b_int(W args) {
     return make(Int, W(v.real));
 }
 W lg_v_b_float(W args) {
+    if (at(args, 0) < 0) return real(double(number(at(args, 0))));
     auto &v = val(at(args, 0));
     if (v.kind == Real) return at(args, 0);
     if (v.kind == Text) return real(parseReal(v.text));
-    return real(double(as(at(args, 0), Int).n));
+    return real(double(number(at(args, 0))));
 }
 W lg_v_b_len(W args) {
     auto &v = val(deref(at(args, 0)));

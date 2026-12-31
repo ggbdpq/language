@@ -86,6 +86,10 @@ internal static class Out
         [JsonPropertyName("kind")]
         public string Kind => "verify";
 
+        [JsonPropertyName("wasm")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Wasm { get; init; }
+
         [JsonPropertyName("passed")]
         public required bool Passed { get; init; }
 

@@ -149,7 +149,7 @@ public static class VerifyEngine
         var hirResult = driver.LowerHir(merged, analysis);
         if (hirResult.Error is not null)
         {
-            return hirResult.Error.IsSkipped
+            return hirResult.Error.IsSkipped && driver.WasmCompiler is null
                 ? SkipFrom(stages, Stage.Hir, hirResult.Error.Message)
                 : FailShortCircuitFrom(stages, Stage.Hir, hirResult.Error.Message);
         }
@@ -161,7 +161,7 @@ public static class VerifyEngine
         var irResult = driver.LowerIr(hir, analysis);
         if (irResult.Error is not null)
         {
-            if (irResult.Error.IsSkipped)
+            if (irResult.Error.IsSkipped && driver.WasmCompiler is null)
             {
                 stages.Add(new StageOutcome(Stage.Ir, StageOutcomeKind.Skipped, irResult.Error.Message));
             }
@@ -191,21 +191,32 @@ public static class VerifyEngine
         _ = effects.Value; // 效果面由 inspect.effects 消费；本段判据 = 求解成功
 
         // —— 7) Compile（→Go / →JS 生成可生成性；产物本体由执行段重新生成）——
+        byte[]? wasm = null;
         if (ir is not null)
         {
             var goGen = driver.GenerateGo(ir);
             if (goGen.Error is not null)
             {
-                return goGen.Error.IsSkipped
+                return goGen.Error.IsSkipped && driver.WasmCompiler is null
                     ? SkipFrom(stages, Stage.Compile, goGen.Error.Message)
                     : FailShortCircuitFrom(stages, Stage.Compile, goGen.Error.Message);
             }
             var jsGen = driver.GenerateJs(ir);
             if (jsGen.Error is not null)
             {
-                return jsGen.Error.IsSkipped
+                return jsGen.Error.IsSkipped && driver.WasmCompiler is null
                     ? SkipFrom(stages, Stage.Compile, jsGen.Error.Message)
                     : FailShortCircuitFrom(stages, Stage.Compile, jsGen.Error.Message);
+            }
+            if (driver.WasmCompiler is { } compile)
+            {
+                if (hir.Main == null)
+                    return FailShortCircuitFrom(stages, Stage.Compile, "Wasm 缺少入口 main");
+                try { wasm = compile(hir, analysis); }
+                catch (InvalidDataException e)
+                {
+                    return FailShortCircuitFrom(stages, Stage.Compile, $"Wasm: {e.Message}");
+                }
             }
             stages.Add(new StageOutcome(Stage.Compile, StageOutcomeKind.Passed));
         }
@@ -288,6 +299,16 @@ public static class VerifyEngine
             }
         }
 
+        if (wasm is not null)
+        {
+            if (skips.Count > 0)
+                return FailShortCircuitFrom(stages, Stage.Execute, $"五路验证缺少 {string.Join(", ", skips)}");
+            try { outs.Add(("wasm", DefaultVerifyDriver.RunWasm(wasm))); }
+            catch (IOException e)
+            {
+                return FailShortCircuitFrom(stages, Stage.Execute, $"Wasm: {e.Message}");
+            }
+        }
         if (outs.Count == 0)
         {
             stages.Add(new StageOutcome(Stage.Execute, StageOutcomeKind.Skipped,

@@ -63,7 +63,7 @@ fn charge(rows: [Line]): Result[int, error] {
 		{"反向比较", "fn f(a: int): int { if 1 <= a { return 9 / a }\n return 0 }", ""},
 		{"非线性回退仍须检查", "fn f(a: int): int { var n = 1\n for i in 0..9 { n += n / a }\n return n }", "非零"},
 		{"未覆盖的返回", "fn f(a: int): int { if a > 0 { return 1 } }", "返回"},
-		{"间接输出", "fn report() { println(42) }\nfn main() { report() }", "println"},
+		{"间接输出", "fn report() { println(42) }\nfn main() { report() }", ""},
 		{"拒绝全局", "var x = 1\nfn f(): int { return x }", "全局"},
 		{"拒绝堆", "fn f(): int { let a = [1, 2]\n return a[0] }", "支持"},
 		{"拒绝动态移位", "fn f(a: int): int { return 2 << a }", "移位"},

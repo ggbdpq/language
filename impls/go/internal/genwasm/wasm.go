@@ -1,4 +1,4 @@
-// Package genwasm 将 Core IR 直接编码为无导入的 WebAssembly 模块。
+// Package genwasm 将 Core IR 编码为独立函数库或带运行时接口的可执行模块。
 package genwasm
 
 import (
@@ -53,6 +53,15 @@ func (c *code) integer(n int64) {
 
 // Compile 输入须通过 pipeline 的语义检查。关闭优化仍须通过相同的安全检查。
 func Compile(p *ir.Prog, optimize bool) ([]byte, error) {
+	data, err := library(p, optimize)
+	if err != nil && p.Main != nil {
+		return executable(p)
+	}
+
+	return data, err
+}
+
+func library(p *ir.Prog, optimize bool) ([]byte, error) {
 	if len(p.Globals) != 0 {
 		return nil, errors.New("不支持全局绑定，请改用参数")
 	}
@@ -85,24 +94,7 @@ func Compile(p *ir.Prog, optimize bool) ([]byte, error) {
 			layout: &layout, fn: fn, ids: ids, slots: map[*ir.Local]int{}, known: nonzero{}, optimize: optimize,
 		}
 
-		signatures.emit(0x60)
-		signatures.index(len(fn.Params))
-
-		for j, p := range fn.Params {
-			signatures.emit(f.valueType(p.Typ))
-			f.slots[p] = j
-		}
-
-		if fn.Ret == nil {
-			signatures.emit(0)
-		} else if isResult(fn.Ret) {
-			signatures.emit(2, i64, i32)
-
-			layout.used = true
-		} else {
-			signatures.emit(1, f.valueType(fn.Ret))
-		}
-
+		f.signature(&signatures)
 		functions.index(i)
 		exports.blob([]byte(fn.Name))
 		exports.emit(0) // 外部类型为函数
@@ -116,6 +108,31 @@ func Compile(p *ir.Prog, optimize bool) ([]byte, error) {
 		bodies.blob(body)
 	}
 
+	return layout.module(p, signatures, functions, exports, bodies)
+}
+
+func (f *function) signature(sig *code) {
+	sig.emit(0x60)
+	sig.index(len(f.fn.Params))
+
+	for j, param := range f.fn.Params {
+		sig.emit(f.valueType(param.Typ))
+		f.slots[param] = j
+	}
+
+	switch {
+	case f.fn.Ret == nil:
+		sig.emit(0)
+	case isResult(f.fn.Ret):
+		sig.emit(2, i64, i32)
+
+		f.layout.used = true
+	default:
+		sig.emit(1, f.valueType(f.fn.Ret))
+	}
+}
+
+func (layout *memoryLayout) module(p *ir.Prog, signatures, functions, exports, bodies code) ([]byte, error) {
 	module := code{0, 'a', 's', 'm', 1, 0, 0, 0}
 	module.emit(1)
 	module.blob(signatures)

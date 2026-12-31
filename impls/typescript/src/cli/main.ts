@@ -52,7 +52,7 @@ function usage(): void {
   lang-go-ts refactor rename|organize-imports|safe-remove [--symbol N] [--to NAME]
                         [--apply] [--json]
                         语义级重构（SymbolId + 引用集，禁止 Regex）；默认只报编辑，--apply 落盘+验证闭环
-  lang-go-ts verify [--json]
+  lang-go-ts verify [目录] [--json] [--wasm]
                         全管线验证（parse→…→四路差分一致）
   lang-go-ts fmt        就地格式化当前目录 .lang-go
   lang-go-ts bootstrap | build llvm | build native | check --contracts
@@ -729,13 +729,15 @@ function runRefactor(args: string[]): number {
 function runVerify(args: string[]): number {
   const kind = "verify";
   const asJSON = hasFlag(args, "--json");
-  const r = verifyDir(".");
+  const wasm = hasFlag(args, "--wasm");
+  const r = verifyDir(args.find(x => !x.startsWith("-")) ?? ".", wasm);
   if (asJSON) {
     printJSON({
       schemaVersion: "1",
       toolVersion: version,
       kind,
       success: r.success,
+      ...(wasm ? { wasm: true } : {}),
       stages: r.stages.map((s) => ({ stage: s.stage, ok: s.ok, ...(s.skipped === true ? { skipped: true } : {}), ...(s.note !== undefined && s.note !== "" ? { note: s.note } : {}) })),
       ...(r.stdoutBytes !== undefined ? { stdoutBytes: r.stdoutBytes } : {}),
       ...(r.exitCode !== undefined && r.exitCode !== 0 ? { exitCode: r.exitCode } : {}),
@@ -747,7 +749,7 @@ function runVerify(args: string[]): number {
       if (st.note !== undefined && st.note !== "") lineOut += " — " + st.note;
       process.stdout.write(lineOut + "\n");
     }
-    if (r.success) process.stdout.write("验证通过：三路执行一致\n");
+    if (r.success) process.stdout.write(wasm ? "验证通过：五路执行一致（含 Wasm）\n" : "验证通过：四路执行一致\n");
   }
   return r.success ? 0 : 1;
 }

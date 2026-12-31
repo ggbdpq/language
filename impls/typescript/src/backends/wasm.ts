@@ -1,5 +1,6 @@
 // 由本地 Core IR 直接编码。复合值接口与错误地址见 specs/wasm.md。
 import type { IrExpr, IrFn, IrLocal, IrProg, IrStmt } from "../ir/model.js";
+import { executable } from "./wasm-program.js";
 import type { Type } from "../types/model.js";
 
 const I32 = 0x7f, I64 = 0x7e;
@@ -8,7 +9,7 @@ const ops: Record<string, number> = {
   "==": 0x51, "!=": 0x52, "<": 0x53, ">": 0x55, "<=": 0x57, ">=": 0x59,
 };
 
-function leb(n: number | bigint, signed = false): number[] {
+export function leb(n: number | bigint, signed = false): number[] {
   let v = BigInt(n);
   if (!signed && v < 0n) throw Error("无效的 Wasm 索引");
   const out: number[] = [];
@@ -19,9 +20,18 @@ function leb(n: number | bigint, signed = false): number[] {
   out.push(Number(v & 127n));
   return out;
 }
-function blob(bytes: number[]): number[] { return [...leb(bytes.length), ...bytes]; }
+export function blob(bytes: number[]): number[] { return [...leb(bytes.length), ...bytes]; }
 
 export function compileWasm(prog: IrProg): Uint8Array {
+  try {
+    return library(prog);
+  } catch (error) {
+    if (!prog.main) throw error;
+    return executable(prog);
+  }
+}
+
+function library(prog: IrProg): Uint8Array {
   if (prog.globals.length || !prog.fns.length) throw Error("需要无全局变量的顶层函数");
   const funcs = new Map(prog.fns.map((fn, i) => [fn.name, i]));
   const data: number[] = [], types: number[] = [], exports: number[] = [], bodies: number[] = [];

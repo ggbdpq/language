@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from verify import CLI, HERE, IMPL
+from verify import CLI, EXE, HERE, IMPL
 
 sys.path.insert(0, str(IMPL / "python/src"))
 from lang_py.conformance.manifest import parse_manifest
@@ -48,7 +48,7 @@ def check_diagnostics(command, root, expect):
         actual = sorted((code, int(line)) for line, code in pairs)
         if r.returncode != 1 or r.stdout or actual != expected:
             raise RuntimeError((target, r.returncode, r.stdout, r.stderr, expected))
-        if any((root / "out" / f).exists() for f in ("main.ll", "main")):
+        if any((root / "out" / f).exists() for f in ("main.ll", "main" + EXE)):
             raise RuntimeError((target, "published output despite diagnostics"))
     return tuple(got), "check=1 llvm=1 native=1"
 
@@ -70,7 +70,7 @@ def check(host, source, case):
         ir = (root / "out/main.ll").read_bytes()
         if b"define i64 @lg_main()" not in ir:
             raise RuntimeError("missing LLVM entry point")
-        r = subprocess.run([root / "out/main"], cwd=root, capture_output=True, timeout=10)
+        r = subprocess.run([root / ("out/main" + EXE)], cwd=root, capture_output=True, timeout=10)
         got = r.returncode, r.stdout, r.stderr
         expect = case.expect
         want = expect.exit_code, expect.stdout.encode(), expect.stderr.encode()

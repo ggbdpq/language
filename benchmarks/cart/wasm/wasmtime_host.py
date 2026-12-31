@@ -1,40 +1,17 @@
 """用 Wasmtime 原生组件接口封装同一个核心模块，启用 WASI Preview 2。"""
 from pathlib import Path
+import sys
 import wasmtime as wt
 from wasmtime import component
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[2] / "runtime/wasm"))
+from component_link import link
 
 
 def wrap(guest: bytes, driver: bytes) -> bytes:
-    # WAT 的内联 core module 不接受 binary 文本。按组件段号替换两个空模块。
     template = wt.wat2wasm((HERE / 'component.wat').read_text(encoding='utf-8'))
-    modules = [driver, guest]
-    out = bytearray(template[:8])
-    i = 8
-    while i < len(template):
-        tag = template[i]
-        i += 1
-        n = shift = 0
-        while True:
-            x = template[i]
-            i += 1
-            n |= (x & 127) << shift
-            if x < 128:
-                break
-            shift += 7
-        part = modules.pop() if tag == 1 else template[i:i+n]
-        i += n
-        out.append(tag)
-        size = len(part)
-        while size >= 128:
-            out.append(128 | (size & 127))
-            size >>= 7
-        out.append(size)
-        out.extend(part)
-    if modules:
-        raise ValueError('缺少核心模块')
-    return bytes(out)
+    return link(template, guest, driver)
 
 
 def instantiate(engine, compiled):

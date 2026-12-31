@@ -69,6 +69,13 @@ pub trait ExecDriver {
     fn run_go(&mut self, prog: &IrProgram) -> Result<RunOutput, ExecError>;
     /// →JS 生成 + 宿主执行（A5 + node 工具链；缺失 → Skipped）。
     fn run_js(&mut self, prog: &IrProgram) -> Result<RunOutput, ExecError>;
+    fn compile_wasm(
+        &self,
+        _hir: &lang_hir::HirProg,
+        _analysis: &lang_semantic::Analysis,
+    ) -> Result<Option<Vec<u8>>, String> {
+        Ok(None)
+    }
 }
 
 /// 全段 Skipped 桩：编排/短路测试用（管线对 Skipped 的可见性即本桩的验收）。
@@ -233,6 +240,23 @@ impl ExecDriver for DefaultExec {
             .map_err(|e| ExecError::Failed(format!("node 执行失败: {e}")))?;
         Ok(collect_output(&out))
     }
+}
+
+pub(crate) fn run_wasm(bytes: &[u8]) -> Result<RunOutput, ExecError> {
+    let tmp = TempDir::new("lang-verify-wasm")?;
+    let path = tmp.path.join("main.wasm");
+    write_file(&path, bytes)?;
+    let runner = std::env::var_os("LANG_WASM_RUNNER")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../runtime/wasm/run.cjs")
+        });
+    let out = Command::new("node")
+        .arg(runner)
+        .arg(path)
+        .output()
+        .map_err(|e| ExecError::Failed(format!("Wasm 执行失败: {e}")))?;
+    Ok(collect_output(&out))
 }
 
 /// 运行产物文件并采集三要素。

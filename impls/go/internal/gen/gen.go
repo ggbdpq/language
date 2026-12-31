@@ -1014,6 +1014,7 @@ func (g *gen) emitForIn(st *ir.ForIn) error {
 	}
 
 	g.w("_ = " + name)
+
 	if err := g.emitBlock(st.Body); err != nil {
 		return err
 	}

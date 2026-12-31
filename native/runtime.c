@@ -5,6 +5,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 typedef int64_t Word;
 _Static_assert(sizeof(void *) == sizeof(Word), "native requires a 64-bit host");
@@ -105,6 +109,11 @@ extern Word lg_main(void);
 int main(int argc, char **argv) {
 #else
 int main(void) {
+#endif
+#ifdef _WIN32
+    // 自举 IR 和用户程序均按字节比对，不让 CRT 把 LF 转成 CRLF。
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
 #endif
     if (atexit(release)) fail("atexit failed");
     for (int i = 1; i < 256; ++i) bytes[i][0] = (char)i;

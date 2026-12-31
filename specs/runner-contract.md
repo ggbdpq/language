@@ -15,7 +15,7 @@
 | `check <dir> --json` | 契约 JSON | specs/agent-protocol.md 的 CheckJSON；诊断码/severity/primarySpan 不漂移 |
 | `run <dir>` | stdout / stderr / exitCode | 与 conformance manifest 的 expect 逐字节可比；`fn main` 为入口 |
 | `inspect <dir> --json` | 契约 JSON | symbols/refs/type/dependencies/effects/graph 查询面 |
-| `verify <dir> [--json]` | 契约 JSON | parse → resolve → typecheck → hir → ir → effect → compile → execute → differential；失败输出失败阶段 + 已完成阶段 |
+| `verify [dir] [--json] [--wasm]` | 契约 JSON | parse → resolve → typecheck → hir → ir → effect → compile → execute → differential；失败输出失败阶段 + 已完成阶段 |
 
 ## LLVM 构建扩展
 
@@ -25,7 +25,15 @@
 
 五套 CLI 都可在程序目录中执行 `build wasm`，成功时写入 `out/main.wasm`。编译失败时应返回非零退出码并报告原因，调用方不得复用上次产物。支持范围和内存布局见 [Wasm 核心模块](wasm.md)。
 
-本阶段的 [购物车验收](../benchmarks/cart/wasm/README.md)按导出函数逐单比对，由 CI 单独执行。默认 `verify` 仍使用现有四路。通用可执行程序的第五路验证留待程序入口与输出通道接通后实现。
+默认 `verify` 仍比对 AST、IR、Go 和 JS。五套 CLI 均接受 `verify [目录] --wasm --json`，省略目录时使用当前目录。第五路复用本次检查得到的中间表示，在 Node.js 中执行实际 Wasm 产物。JSON 在启用时增加 `"wasm": true`，保留原有阶段、状态和错误字段。
+
+| 阶段 | 第五路的通过条件 |
+|---|---|
+| `compile` | 程序有 `main`，能生成 Go、JS 和 Wasm 产物 |
+| `execute` | 五路均执行成功，退出码为零且 stderr 为空。缺少工具或运行时返回失败 |
+| `differential` | 五路 stdout 逐字节相同，包括尾部换行 |
+
+显式启用第五路后，缺失任一路均不能判定成功。CI 另用[三宿主验证](../runtime/wasm/README.md)逐项核对清单，按[购物车验收](../benchmarks/cart/wasm/README.md)逐单核对函数导出。
 
 ## 通用约束
 

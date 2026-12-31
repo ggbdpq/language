@@ -1,7 +1,6 @@
 // lang-ts verify 的管线：parse → resolve → typecheck → hir → ir → effect →
 // compile → execute → differential。任一阶段失败即停——后续阶段不列。
-// execute 为四方（AST Oracle / IR 解释器 / →Go 产物 / →JS 产物）；
-// differential 断言四方（AST 解释器 / IR 解释器 / →Go / →JS）stdout 逐字节一致。
+// 默认执行 AST、IR、Go、JS，--wasm 要求五路都可用且输出逐字节一致。
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -16,6 +15,8 @@ import { Interp } from "../interp/interp.js";
 import { Machine } from "../irinterp/irinterp.js";
 import { transpile } from "../backends/gen.js";
 import { transpileJS } from "../backends/genjs.js";
+import { fileURLToPath } from "node:url";
+import { compileWasm } from "../backends/wasm.js";
 import { graphEffects } from "../graph/effects.js";
 
 export interface Stage {
@@ -39,7 +40,7 @@ function hasTool(name: string): boolean {
 }
 
 /** 对程序目录（目录即包）走全管线 */
-export function verifyDir(dir: string): VerifyResult {
+export function verifyDir(dir: string, wasm = false): VerifyResult {
   const stages: Stage[] = [];
   const fail = (name: string, note: string): VerifyResult => {
     stages.push({ stage: name, ok: false, note });
@@ -86,16 +87,22 @@ export function verifyDir(dir: string): VerifyResult {
   ok("effect", `${effects.length} 项`);
 
   // 7) compile：→Go 产物可编译 + →JS 产物可生成
+  let binary: Uint8Array | undefined;
   let goSrc: string;
   let jsSrc: string;
   try {
     goSrc = transpile(ip);
     jsSrc = transpileJS(ip);
+    if (wasm) {
+      if (!ip.main) return fail("compile", "Wasm 缺少入口 main");
+      binary = compileWasm(ip);
+    }
   } catch (e) {
     return fail("compile", "转译: " + String(e));
   }
   const goAvailable = hasTool("go");
   const nodeAvailable = hasTool("node");
+  if (wasm && (!goAvailable || !nodeAvailable)) return fail("compile", "五路验证需要 Go 和 Node.js");
   const tmp = mkdtempSync(join(tmpdir(), "langts-verify-"));
   try {
     writeFileSync(join(tmp, "main.go"), goSrc, "utf8");
@@ -104,7 +111,7 @@ export function verifyDir(dir: string): VerifyResult {
       if (r.status !== 0) {
         return fail("compile", "go build: " + (r.stderr ?? "") + (r.stdout ?? ""));
       }
-      ok("compile", "go+js 产物");
+      ok("compile", wasm ? "go+js+wasm 产物" : "go+js 产物");
     } else {
       stages.push({ stage: "compile", ok: true, skipped: true, note: "宿主缺 go，→Go 产物仅生成未编译" });
     }
@@ -127,7 +134,7 @@ export function verifyDir(dir: string): VerifyResult {
       outGo = outBuf.s; // 无工具链：差分降级
     } else {
       const r = spawnSync(join(tmp, "prog.exe"), [], { cwd: tmp, encoding: "utf8" });
-      if (r.status !== 0) return fail("execute", "→Go: 退出码 " + r.status + " " + (r.stderr ?? ""));
+      if (r.status !== 0 || (wasm && r.stderr)) return fail("execute", "→Go: 退出码 " + r.status + " " + (r.stderr ?? ""));
       outGo = r.stdout ?? "";
     }
     let outJS = "";
@@ -137,12 +144,18 @@ export function verifyDir(dir: string): VerifyResult {
     } else {
       writeFileSync(join(tmp, "out.mjs"), jsSrc, "utf8");
       const r = spawnSync(process.execPath, [join(tmp, "out.mjs")], { cwd: tmp, encoding: "utf8" });
-      if (r.status !== 0) return fail("execute", "→JS: 退出码 " + r.status + " " + (r.stderr ?? ""));
+      if (r.status !== 0 || (wasm && r.stderr)) return fail("execute", "→JS: 退出码 " + r.status + " " + (r.stderr ?? ""));
       outJS = r.stdout ?? "";
-      ok("execute");
+      if (binary) {
+        const runner = process.env["LANG_WASM_RUNNER"] || fileURLToPath(new URL("../../../../runtime/wasm/run.cjs", import.meta.url));
+        const w = spawnSync(process.execPath, [runner], { input: binary, timeout: 15000 });
+        if (w.status !== 0 || w.stderr.length) return fail("execute", "Wasm: " + (w.error ?? w.stderr.toString()));
+        ok("execute");
+        if (!w.stdout.equals(Buffer.from(outBuf.s))) return fail("differential", "Wasm 输出不一致 " + w.stdout.toString());
+      } else ok("execute");
     }
 
-    // 9) differential：四方 stdout 逐字节一致
+    // 9) differential：其余执行路与 AST 逐字节比对
     if (outBuf.s !== irBuf.s || outBuf.s !== outGo || outBuf.s !== outJS) {
       return fail("differential", `不一致\n解释器: ${JSON.stringify(outBuf.s)}\nIR 解释器: ${JSON.stringify(irBuf.s)}\n→Go: ${JSON.stringify(outGo)}\n→JS: ${JSON.stringify(outJS)}`);
     }

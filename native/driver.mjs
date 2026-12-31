@@ -15,7 +15,8 @@ const hash = data => createHash('sha256').update(data).digest('hex')
 const fingerprint = hash(Buffer.concat([core, ...[runtime, lower, values, import.meta.filename].map(f => readFileSync(f))]))
 const flags = ['-O3', '-Wno-override-module']
 const install = join(home, 'out', host)
-const compiler = join(install, 'compiler')
+const suffix = process.platform === 'win32' ? '.exe' : ''
+const compiler = join(install, 'compiler' + suffix)
 
 function run(exe, args, cwd, input) {
     const r = spawnSync(exe, args, { cwd, input, maxBuffer: 64 << 20, timeout: 120000 })
@@ -27,7 +28,7 @@ function run(exe, args, cwd, input) {
 
 function stage(dir, name, ll) {
     const file = join(dir, name + '.ll')
-    const exe = join(dir, name)
+    const exe = join(dir, name + suffix)
     writeFileSync(file, ll)
     run('clang', [...flags, '-DLANG_COMPILER', file, runtime, '-o', exe], dir)
     return run(exe, [], dir, core)
@@ -49,7 +50,7 @@ function bootstrap(dir) {
     writeFileSync(join(dir, 'stage2.ll'), two)
     writeFileSync(join(dir, 'stamp'), fingerprint)
     for (const file of ['stage0.ll', 'stage1.ll', 'stage2.ll', 'runtime.o', 'values.o']) renameSync(join(dir, file), join(install, file))
-    renameSync(join(dir, 'stage1'), compiler)
+    renameSync(join(dir, 'stage1' + suffix), compiler)
     renameSync(join(dir, 'stamp'), join(install, 'stamp'))
     console.log(host, 'stage0 == stage1 == stage2', hash(two), two.length)
 }
@@ -72,7 +73,7 @@ function compile(dir) {
     }
     let source
     try {
-        source = run(process.env.LANG_GO_PYTHON || 'python3', ['-I', lower], process.cwd())
+        source = run(process.env.LANG_GO_PYTHON || 'python3', ['-I', '-X', 'utf8', lower], process.cwd())
     } catch (err) {
         if (diagnostic) throw Error(diagnostic + '\n' + err.message)
         throw err
@@ -95,9 +96,9 @@ function build(dir, out) {
         if (!ll.includes('define i64 @lg_main()')) throw Error('native 需要 fn main()')
         const objects = [join(install, 'runtime.o')]
         if (boxed) objects.push(join(install, 'values.o'))
-        run(boxed ? 'clang++' : 'clang', [...flags, file, ...objects, '-o', join(dir, 'main')], dir)
-        renameSync(join(dir, 'main'), join(out, 'main'))
-        console.log('out/main')
+        run(boxed ? 'clang++' : 'clang', [...flags, file, ...objects, '-o', join(dir, 'main' + suffix)], dir)
+        renameSync(join(dir, 'main' + suffix), join(out, 'main' + suffix))
+        console.log('out/main' + suffix)
     } else {
         renameSync(file, join(out, 'main.ll'))
         console.log('out/main.ll')
