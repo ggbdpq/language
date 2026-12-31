@@ -190,6 +190,7 @@ jobs:
           export LANG_GO="$RUNNER_TEMP/lang-go" LANG_RS="$PWD/impls/rust/target/debug/lang-cli"
           python native/verify.py
           python native/conformance.py
+          python native/boundaries.py
       - name: Check Wasm cart, runnable cases and five-way verification
         run: |
           python -m pip install wasmtime==51.0.0

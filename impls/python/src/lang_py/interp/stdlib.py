@@ -215,6 +215,8 @@ def _json_float(f: float) -> str:
     """Go json.Marshal 的浮点形态：'f' 为主，abs<1e-6 或 >=1e21 走 'e'（指数 e-0X → e-X）。"""
     if math.isnan(f) or math.isinf(f):
         raise LangRuntimeError("JSON 序列化失败: json: unsupported value")
+    if f == 0:
+        return "0"
     g = format_g(f)
     # format_g 是 'g' 形态（阈值 21 与 json 相同）；差异仅在 e 指数的零清洁
     if "e" in g:

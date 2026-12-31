@@ -62,6 +62,8 @@ fn positive(x: int): int requires x >= 1 ensures result > 0 {
 - 121 个 run：执行 build llvm、build native 和产物，核对退出码、stdout、stderr，逐输入比对五套 LLVM IR 的 SHA-256。
 - 31 个 check：各宿主独立执行 check --json，以多重集核对 code、ruleId、severity、primarySpan.start.line。省略的期望 ruleId 从规则目录补齐；显式 null 表示无锚（行 0），缺字段不等价。另要求 build llvm、build native 均退出 1，完整报告诊断码和行号，不发布产物、不执行错误程序。诊断只计一次，不把负例算作成功运行。
 
+在 152 项之外，执行 `python3 native/boundaries.py` 检查五套 CLI 的满通道、先取再写、JSON 非字符串键（含嵌套）、非法输入、HTML 转义与标量及数组负零。正例另跑五路差分；负例逐个执行解释器和 Go、JS、Wasm、原生产物，检查退出码、标准输出和错误类别，避免前一路报错遮蔽后一路。负例不计入 152 项，也不把提前终止的 verify 当作 IR 负例验收。
+
 新测试不依赖 Wasmtime 或浏览器。独立性能对照用 [native.mjs](../benchmarks/checkout/native.mjs)，另需 ICHOR 和 ICHOR_SRC 分别指向 Ichor 编译器和对应源码目录。执行 `node benchmarks/checkout/native.mjs`，三者都使用同一生成循环，校验和不一致时立即退出。
 
 ## 多商品回归

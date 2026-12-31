@@ -288,6 +288,7 @@ function langGoMul(a, b) {
 function langGoNewChan() { return { __langGoChan: true, items: [] }; }
 function langGoChanSend(ch, v) {
   if (!ch || !ch.__langGoChan) throw new Error("send 需要通道");
+  if (ch.items.length >= 1024) throw new Error("channel 缓冲已满（1024）");
   ch.items.push(v);
 }
 function langGoChanRecv(ch) {
@@ -316,24 +317,31 @@ function langGoJSONFrom(raw) {
   }
   return raw; // number/boolean/string 原样
 }
-function langGoJSONTo(v) {
-  if (v === null || v === undefined) return null;
-  if (typeof v === "bigint") return Number(v);
-  if (typeof v === "number" || typeof v === "boolean" || typeof v === "string") return v;
-  if (Array.isArray(v)) return v.map(langGoJSONTo);
+function langGoJSONCompare(a, b) {
+  const x = Array.from(a), y = Array.from(b);
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    const d = x[i].codePointAt(0) - y[i].codePointAt(0);
+    if (d) return d;
+  }
+  return x.length - y.length;
+}
+function langGoJSONStringify(v) {
+  if (v == null || (v.__langGoOpt && !v.has)) return "null";
+  if (typeof v === "number" && !Number.isFinite(v)) throw new Error("JSON 序列化失败");
+  if (typeof v === "bigint" || typeof v === "number" || typeof v === "boolean") return String(v);
+  if (typeof v === "string") return JSON.stringify(v).replace(/[<>&\u2028\u2029]/g,
+    c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+  if (Array.isArray(v)) return "[" + v.map(langGoJSONStringify).join(",") + "]";
   if (v instanceof Map) {
-    const out = {};
-    const keys = langGoKeys(v).slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const keys = langGoKeys(v).slice();
     for (const k of keys) {
       if (typeof k !== "string") throw new Error("JSON 对象键须为 string，得到 " + langGoTypeName(k));
-      out[k] = langGoJSONTo(langGoMapGet(v, k));
     }
-    return out;
+    return "{" + keys.sort(langGoJSONCompare).map(k =>
+      langGoJSONStringify(k) + ":" + langGoJSONStringify(langGoMapGet(v, k))).join(",") + "}";
   }
-  if (v.__langGoOpt && !v.has) return null;
   throw new Error(langGoTypeName(v) + " 不可 JSON 序列化");
 }
-function langGoJSONStringify(v) { return JSON.stringify(langGoJSONTo(v)); }
 
 // ———— 标准库委托：http（Node fetch；4xx/5xx 也是 Ok） ————
 

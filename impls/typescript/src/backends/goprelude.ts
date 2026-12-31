@@ -889,12 +889,17 @@ func langGoJSONTo(v any) any {
 		return nil
 	case bool, string:
 		return x
-	case int64, float64:
+	case int64:
 		return x
-	case *LangGoArr[any]:
-		out := make([]any, 0, len(x.Items))
-		for _, el := range x.Items {
-			out = append(out, langGoJSONTo(el))
+	case float64:
+		if x == 0 {
+			return float64(0)
+		}
+		return x
+	case interface{ langGoItems() []any }:
+		out := x.langGoItems()
+		for i, el := range out {
+			out[i] = langGoJSONTo(el)
 		}
 		return out
 	case *LangGoMap:

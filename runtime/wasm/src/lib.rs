@@ -293,21 +293,61 @@ impl Store {
             _ => panic!("cannot print value"),
         }
     }
-    fn json_value(&self, i: Id) -> Json {
+    // JSON 与 println 不共用浮点格式；整数始终按 i64 原值输出。
+    fn json_number(&self, n: f64) -> String {
+        if !n.is_finite() {
+            self.fail("non-finite JSON number");
+        }
+        if n == 0.0 {
+            "0".into()
+        } else if n.abs() >= 1e21 {
+            format!("{n:e}").replace('e', "e+")
+        } else if n.abs() < 1e-6 {
+            format!("{n:e}")
+        } else {
+            n.to_string()
+        }
+    }
+    fn json_value(&self, i: Id) -> String {
         match &*self.scalar(i) {
-            Int(v) => Json::from(*v),
-            Bool(v) => Json::from(*v),
-            Float(v) => Json::from(*v),
-            Str(v) => Json::from(v.clone()),
-            Floats(a) => Json::from(a.clone()),
-            List(v) => Json::Array(v.iter().map(|&x| self.json_value(x)).collect()),
-            Map(p, _) | Rec(_, p) => Json::Object(
-                p.iter()
-                    .map(|&(k, v)| (self.show(k, false), self.json_value(v)))
-                    .collect(),
-            ),
-            Enum(t, _) if t == "None" => Json::Null,
-            _ => panic!("unsupported JSON value"),
+            Int(v) => v.to_string(),
+            Bool(v) => v.to_string(),
+            Float(v) => self.json_number(*v),
+            Str(v) => serde_json::to_string(v).unwrap(),
+            Floats(a) => {
+                let items: Vec<_> = a.iter().map(|&x| self.json_number(x)).collect();
+                format!("[{}]", items.join(","))
+            }
+            List(v) => {
+                let items: Vec<_> = v.iter().map(|&x| self.json_value(x)).collect();
+                format!("[{}]", items.join(","))
+            }
+            Map(p, _) | Rec(_, p) => {
+                let mut entries = BTreeMap::new();
+                for &(k, v) in p {
+                    let key = match &*self.scalar(k) {
+                        Str(s) => s.clone(),
+                        FieldName(p) => name(p).to_owned(),
+                        Int(_) => self.fail("JSON 对象键须为 string，得到 int"),
+                        Bool(_) => self.fail("JSON 对象键须为 string，得到 bool"),
+                        _ => self.fail("JSON 对象键须为 string"),
+                    };
+                    entries.insert(key, v);
+                }
+                let items: Vec<_> = entries
+                    .into_iter()
+                    .map(|(k, v)| {
+                        format!(
+                            "{}:{}",
+                            serde_json::to_string(&k).unwrap(),
+                            self.json_value(v)
+                        )
+                    })
+                    .collect();
+                format!("{{{}}}", items.join(","))
+            }
+            Enum(t, _) if t == "None" => "null".into(),
+            _ => self.fail("unsupported JSON value"),
         }
     }
     fn decode(&mut self, j: Json) -> Id {
@@ -332,7 +372,7 @@ impl Store {
         };
         self.newval(v)
     }
-    fn fail(&mut self, message: &str) -> ! {
+    fn fail(&self, message: &str) -> ! {
         ERROR.with_borrow_mut(|e| message.clone_into(e));
         panic!("language error")
     }
@@ -720,10 +760,24 @@ impl Store {
             }
             "isNone" => Bool(matches!(&*self.scalar(x),Enum(tag,_) if tag=="None")),
             "err" => Rec("error".into(), vec![(self.newval(Str("msg".into())), x)]),
-            "jsonParse" => return self.decode(serde_json::from_str(&self.show(x, false)).unwrap()),
-            "jsonStringify" => Str(self.json_value(x).to_string()),
+            "jsonParse" => {
+                return self.decode(
+                    serde_json::from_str(&self.show(x, false))
+                        .unwrap_or_else(|_| self.fail("invalid JSON")),
+                );
+            }
+            "jsonStringify" => Str(self
+                .json_value(x)
+                .replace('<', "\\u003c")
+                .replace('>', "\\u003e")
+                .replace('&', "\\u0026")
+                .replace('\u{2028}', "\\u2028")
+                .replace('\u{2029}', "\\u2029")),
             "makeChan" => Chan(VecDeque::new()),
             "send" => {
+                if matches!(self.val(x), Chan(ch) if ch.len() >= 1024) {
+                    self.fail("channel 缓冲已满（1024）");
+                }
                 let n = self.copy(a[1]);
                 let Chan(ch) = &mut self.vals[x as usize] else {
                     panic!("bad send")

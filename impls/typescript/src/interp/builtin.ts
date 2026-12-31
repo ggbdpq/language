@@ -329,6 +329,9 @@ function send(_it: Interp, args: Val[]): Val {
   if (ch.k !== "chan") {
     throw new RtError(`send 需要通道，得到 ${typeName(ch)}`);
   }
+  if (ch.items.length >= 1024) {
+    throw new RtError("channel 缓冲已满（1024）");
+  }
   ch.items.push(args[1]!);
   return unit;
 }

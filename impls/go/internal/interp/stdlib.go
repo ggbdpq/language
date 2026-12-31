@@ -51,6 +51,10 @@ func (it *Interp) preludeStdlib() {
 			return nil, fmt.Errorf("send 需要通道，得到 %s", typeName(args[0]))
 		}
 
+		if len(ch.Items) >= 1024 {
+			return nil, errors.New("channel 缓冲已满（1024）")
+		}
+
 		ch.Items = append(ch.Items, args[1])
 
 		return UnitVal{}, nil
@@ -164,6 +168,9 @@ func valueToJSON(v Value) (any, error) {
 	case IntVal:
 		return int64(x), nil
 	case FloatVal:
+		if x == 0 {
+			return float64(0), nil
+		}
 		return float64(x), nil
 	case StrVal:
 		return string(x), nil

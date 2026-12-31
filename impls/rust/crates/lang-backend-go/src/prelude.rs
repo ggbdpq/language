@@ -939,7 +939,12 @@ func langGoJSONTo(v any) any {
 	switch x := v.(type) {
 	case nil:
 		return nil
-	case bool, string, int64, float64:
+	case bool, string, int64:
+		return x
+	case float64:
+		if x == 0 {
+			return float64(0)
+		}
 		return x
 	case *LangGoArr:
 		out := make([]any, 0, len(x.Items))

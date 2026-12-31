@@ -304,6 +304,7 @@ function langGoMul(a, b) {
 function langGoNewChan() { return { __langGoChan: true, items: [] }; }
 function langGoChanSend(ch, v) {
   if (!ch || !ch.__langGoChan) throw new Error("send 需要通道");
+  if (ch.items.length >= 1024) throw new Error("channel 缓冲已满（1024）");
   ch.items.push(v);
 }
 function langGoChanRecv(ch) {
@@ -332,83 +333,31 @@ function langGoJSONFrom(raw) {
   }
   return raw; // number/boolean/string 原样
 }
-function langGoJSONTo(v) {
-  if (v === null || v === undefined) return null;
-  if (typeof v === "bigint") return v; // FIX：保留 int64 精度，序列化阶段按整数发射
-  if (typeof v === "number" || typeof v === "boolean" || typeof v === "string") return v;
-  if (Array.isArray(v)) return v.map(langGoJSONTo);
+function langGoJSONCompare(a, b) {
+  const x = Array.from(a), y = Array.from(b);
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    const d = x[i].codePointAt(0) - y[i].codePointAt(0);
+    if (d) return d;
+  }
+  return x.length - y.length;
+}
+function langGoJSONStringify(v) {
+  if (v == null || (v.__langGoOpt && !v.has)) return "null";
+  if (typeof v === "number" && !Number.isFinite(v)) throw new Error("JSON 序列化失败");
+  if (typeof v === "bigint" || typeof v === "number" || typeof v === "boolean") return String(v);
+  if (typeof v === "string") return JSON.stringify(v).replace(/[<>&\\u2028\\u2029]/g,
+    c => "\\\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+  if (Array.isArray(v)) return "[" + v.map(langGoJSONStringify).join(",") + "]";
   if (v instanceof Map) {
-    const out = {};
-    const keys = langGoKeys(v).slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const keys = langGoKeys(v).slice();
     for (const k of keys) {
       if (typeof k !== "string") throw new Error("JSON 对象键须为 string，得到 " + langGoTypeName(k));
-      out[k] = langGoJSONTo(langGoMapGet(v, k));
     }
-    return out;
+    return "{" + keys.sort(langGoJSONCompare).map(k =>
+      langGoJSONStringify(k) + ":" + langGoJSONStringify(langGoMapGet(v, k))).join(",") + "}";
   }
-  if (v.__langGoOpt && !v.has) return null;
   throw new Error(langGoTypeName(v) + " 不可 JSON 序列化");
 }
-// Go encoding/json.Marshal 等价（FIX：参考实现直用 JSON.stringify，缺 HTML 转义、
-// int64 经 Number 丢精度、键序为 UTF-16 序；按 RUNTIME-JSON-002 硬契约修正）
-function langGoJSONKeyLess(a, b) {
-  const ca = [...a], cb = [...b];
-  for (let i = 0; i < ca.length && i < cb.length; i++) {
-    if (ca[i] !== cb[i]) return ca[i].codePointAt(0) < cb[i].codePointAt(0) ? -1 : 1;
-  }
-  return ca.length - cb.length;
-}
-function langGoJSONStr(s) {
-  let out = '"';
-  for (const r of s) {
-    const cp = r.codePointAt(0);
-    if (cp === 34) out += '\\"';
-    else if (cp === 92) out += "\\\\";
-    else if (cp === 8) out += "\\b";
-    else if (cp === 12) out += "\\f";
-    else if (cp === 10) out += "\\n";
-    else if (cp === 13) out += "\\r";
-    else if (cp === 9) out += "\\t";
-    else if (cp < 32) out += String.fromCharCode(92) + "u" + cp.toString(16).padStart(4, "0");
-    else if (cp === 60) out += "\\u003c";
-    else if (cp === 62) out += "\\u003e";
-    else if (cp === 38) out += "\\u0026";
-    else out += r;
-  }
-  return out + '"';
-}
-function langGoJSONFloat(v) {
-  const a = Math.abs(v);
-  if (a !== 0 && (a < 1e-6 || a >= 1e21)) {
-    const m = /^(\\d)(?:\\.(\\d+))?[eE]([+-]\\d+)$/.exec(v.toExponential());
-    let digits = (m[1] + (m[2] || "")).replace(/0+$/, "");
-    const exp = Number(m[3]);
-    const mant = digits[0] + (digits.length > 1 ? "." + digits.slice(1) : "");
-    return mant + "e" + (exp < 0 ? "-" : "+") + String(Math.abs(exp));
-  }
-  return langGoFloatStr(v);
-}
-function langGoJSONMarshal(v) {
-  if (v === null || v === undefined) return "null";
-  if (typeof v === "boolean") return v ? "true" : "false";
-  if (typeof v === "bigint") return v.toString();
-  if (typeof v === "number") return langGoJSONFloat(v);
-  if (typeof v === "string") return langGoJSONStr(v);
-  if (Array.isArray(v)) return "[" + v.map(langGoJSONMarshal).join(",") + "]";
-  if (v instanceof Map) {
-    const keys = langGoKeys(v).map(k => (typeof k === "string" ? k : langGoFmt(k, true)));
-    keys.sort(langGoJSONKeyLess);
-    const parts = keys.map(k => langGoJSONStr(k) + ":" + langGoJSONMarshal(langGoMapGet(v, typeof k === "string" ? k : k)));
-    return "{" + parts.join(",") + "}";
-  }
-  if (typeof v === "object") {
-    const keys = Object.keys(v).sort(langGoJSONKeyLess);
-    const parts = keys.map(k => langGoJSONStr(k) + ":" + langGoJSONMarshal(v[k]));
-    return "{" + parts.join(",") + "}";
-  }
-  return "null";
-}
-function langGoJSONStringify(v) { return langGoJSONMarshal(langGoJSONTo(v)); }
 
 // ———— 标准库委托：http（Node fetch；4xx/5xx 也是 Ok） ————
 
