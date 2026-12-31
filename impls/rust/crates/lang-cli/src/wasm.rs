@@ -51,6 +51,36 @@ fn val(a: &Analysis, id: Option<TypeId>) -> Res<u8> {
     }
 }
 
+fn constant(code: &mut Vec<u8>, byte: u8, mut n: i64) {
+    code.push(byte);
+    while !(-64..64).contains(&n) {
+        code.push((n as u8) | 128);
+        n >>= 7;
+    }
+    code.push((n as u8) & 127);
+}
+
+fn int_opcode(op: &B) -> Option<u8> {
+    Some(match op {
+        B::Eq => 0x51,
+        B::Ne => 0x52,
+        B::Lt => 0x53,
+        B::Gt => 0x55,
+        B::Le => 0x57,
+        B::Ge => 0x59,
+        B::Add => 0x7c,
+        B::Sub => 0x7d,
+        B::Mul => 0x7e,
+        B::Div => 0x7f,
+        B::Rem => 0x81,
+        B::BitAnd => 0x83,
+        B::BitOr => 0x84,
+        B::BitXor => 0x85,
+
+        _ => return None,
+    })
+}
+
 struct Function<'a> {
     a: &'a Analysis,
     prog: &'a HirProg,
@@ -77,13 +107,8 @@ impl Function<'_> {
         self.code.push(byte);
         index(&mut self.code, i);
     }
-    fn constant(&mut self, byte: u8, mut n: i64) {
-        self.code.push(byte);
-        while !(-64..64).contains(&n) {
-            self.code.push((n as u8) | 128);
-            n >>= 7;
-        }
-        self.code.push((n as u8) & 127);
+    fn constant(&mut self, byte: u8, n: i64) {
+        constant(&mut self.code, byte, n);
     }
     // 同一局部记录的 x < lo || x > hi 可以用无符号减法比较，前缀仍短路。
     fn outside(&mut self, left: &E, right: &E) -> Res<bool> {
@@ -176,21 +201,7 @@ impl Function<'_> {
                     {
                         0x47
                     }
-                    B::Eq => 0x51,
-                    B::Ne => 0x52,
-                    B::Lt => 0x53,
-                    B::Gt => 0x55,
-                    B::Le => 0x57,
-                    B::Ge => 0x59,
-                    B::Add => 0x7c,
-                    B::Sub => 0x7d,
-                    B::Mul => 0x7e,
-                    B::Div => 0x7f,
-                    B::Rem => 0x81,
-                    B::BitAnd => 0x83,
-                    B::BitOr => 0x84,
-                    B::BitXor => 0x85,
-                    _ => return Err("不支持移位".into()),
+                    _ => int_opcode(op).ok_or("不支持移位")?,
                 });
             }
             E::AndThen { lhs, rhs, .. } | E::OrElse { lhs, rhs, .. } => {

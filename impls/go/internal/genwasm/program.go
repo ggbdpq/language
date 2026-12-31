@@ -5,14 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"lang-go/internal/ir"
+	"lang-go/internal/types"
 	"strconv"
 	"strings"
 )
 
 // 所有用户函数为 () -> i32。函数表保存真实的 Wasm 函数，运行时只管理值和帧。
-const runtimeABI = "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2"
+const runtimeABI = "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot"
 
 type program struct {
+	slots              map[string]map[string]int
 	ids                map[string]int
 	names              map[string]int
 	data, bodies, code code
@@ -25,7 +27,7 @@ func executable(ip *ir.Prog) ([]byte, error) {
 	module := code{0, 'a', 's', 'm', 1, 0, 0, 0}
 	section := func(id byte, b code) { module.emit(id); module.blob(b) }
 
-	types := code{4}
+	types := code{7}
 	for n := range 4 {
 		types.emit(0x60)
 		types.index(n)
@@ -37,6 +39,8 @@ func executable(ip *ir.Prog) ([]byte, error) {
 		types.emit(1, i32)
 	}
 
+	// 4、5 在句柄和 i64 之间转换，6 按声明槽直接读取整数。
+	types.emit(0x60, 1, i32, 1, i64, 0x60, 1, i64, 1, i32, 0x60, 3, i32, i32, i32, 1, i64)
 	section(1, types)
 
 	abi := strings.Fields(runtimeABI)
@@ -108,6 +112,16 @@ func executable(ip *ir.Prog) ([]byte, error) {
 }
 
 func (p *program) start(ip *ir.Prog) error {
+	p.slots = make(map[string]map[string]int, len(ip.Structs))
+	for _, s := range ip.Structs {
+		offsets := make(map[string]int, len(s.Fields))
+		for i, f := range s.Fields {
+			offsets[f.Name] = i
+		}
+
+		p.slots[s.Name] = offsets
+	}
+
 	p.rt("reset")
 	p.drop()
 
@@ -186,7 +200,7 @@ func (p *program) rt(name string) {
 	p.code.index(id)
 }
 func (p *program) drop()     { p.code.emit(0x1a) }
-func (p *program) num(n int) { p.code.integer(int64(n)); p.code.emit(0xa7) }
+func (p *program) num(n int) { p.code.signedConst(0x41, int64(n)) }
 func (p *program) key(s string) {
 	i, ok := p.names[s]
 	if !ok {
@@ -263,8 +277,12 @@ func (p *program) call(c *ir.Call) {
 func (p *program) literal(v *ir.Const) {
 	switch v.Kind {
 	case ir.KInt:
-		p.key(strconv.FormatInt(v.I64, 10))
-		p.rt("int")
+		if v.I64 >= -(1<<30) && v.I64 < 1<<30 {
+			p.num(int(v.I64) - (1 << 30))
+		} else {
+			p.code.integer(v.I64)
+			p.rt("box_int")
+		}
 	case ir.KStr:
 		p.key(v.S)
 		p.rt("text")
@@ -273,12 +291,10 @@ func (p *program) literal(v *ir.Const) {
 		p.rt("float")
 	case ir.KBool:
 		if v.B {
-			p.num(1)
+			p.num(2)
 		} else {
-			p.num(0)
+			p.num(1)
 		}
-
-		p.rt("boolean")
 	}
 }
 
@@ -351,20 +367,16 @@ func (p *program) container(e ir.Expr) {
 		}
 	case *ir.StructLit:
 		p.key(v.Struct.Name)
-		p.rt("dict")
+		p.num(len(v.Fields))
+		p.rt("row")
 
 		for _, f := range v.Fields {
 			p.key(f.Name)
-			p.rt("text")
 			p.expr(f.Val)
-			p.rt("put")
+			p.rt("member")
 		}
-
-		p.rt("record")
 	case *ir.Field:
-		p.expr(v.Obj)
-		p.key(v.Name)
-		p.rt("field")
+		p.field(v, false)
 	case *ir.Index:
 		p.expr(v.Obj)
 		p.expr(v.Idx)
@@ -383,7 +395,82 @@ func (p *program) container(e ir.Expr) {
 	}
 }
 
+func (p *program) field(v *ir.Field, raw bool) {
+	p.expr(v.Obj)
+	p.key(v.Name)
+
+	if t := v.Obj.Typ(); t != nil && t.Kind == types.KStruct && t.Sym != nil {
+		if pos, ok := p.slots[t.Sym.Name][v.Name]; ok {
+			p.num(pos)
+
+			if raw {
+				p.rt("int_slot")
+			} else {
+				p.rt("slot")
+			}
+
+			return
+		}
+	}
+
+	p.rt("field")
+
+	if raw {
+		p.rt("unbox_int")
+	}
+}
+
+// 除法、取余和移位仍走带语言错误检查的运行时。
+func programIntOp(b *ir.Binary) byte {
+	l, r := b.L.Typ(), b.R.Typ()
+	if l == nil || r == nil || l.Kind != types.KInt || r.Kind != types.KInt {
+		return 0
+	}
+
+	if b.Op == ir.OpSlash || b.Op == ir.OpPercent || b.Op == ir.OpShl || b.Op == ir.OpShr {
+		return 0
+	}
+
+	return intOps[b.Op]
+}
+
+func (p *program) integer(x ir.Expr) {
+	switch v := x.(type) {
+	case *ir.Const:
+		p.code.integer(v.I64)
+
+		return
+	case *ir.Field:
+		p.field(v, true)
+
+		return
+	case *ir.Binary:
+		if op := programIntOp(v); op != 0 {
+			p.integer(v.L)
+			p.integer(v.R)
+			p.code.emit(op)
+
+			return
+		}
+	}
+
+	p.expr(x)
+	p.rt("unbox_int")
+}
+
 func (p *program) bin(b *ir.Binary) {
+	if op := programIntOp(b); op != 0 {
+		p.integer(b)
+
+		if op < 0x60 {
+			p.code.emit(0x41, 1, 0x6a) // 比较结果 0/1 对应布尔句柄 1/2。
+		} else {
+			p.rt("box_int")
+		}
+
+		return
+	}
+
 	if b.Op != ir.OpAndAnd && b.Op != ir.OpOrOr {
 		p.key(string(b.Op))
 		p.expr(b.L)
@@ -394,14 +481,13 @@ func (p *program) bin(b *ir.Binary) {
 	}
 
 	p.expr(b.L)
-	p.rt("truth")
+	p.code.emit(0x41, 2, 0x46)
 	p.code.emit(ifOp, i32)
 
 	if b.Op == ir.OpAndAnd {
 		p.expr(b.R)
 	} else {
-		p.num(1)
-		p.rt("boolean")
+		p.num(2)
 	}
 
 	p.code.emit(elseOp)
@@ -409,8 +495,7 @@ func (p *program) bin(b *ir.Binary) {
 	if b.Op == ir.OpOrOr {
 		p.expr(b.R)
 	} else {
-		p.num(0)
-		p.rt("boolean")
+		p.num(1)
 	}
 
 	p.code.emit(end)
@@ -427,7 +512,7 @@ func (p *program) match(m *ir.Match) {
 			p.code.get(n)
 			p.expr(pat.Val)
 			p.rt("binary")
-			p.rt("truth")
+			p.code.emit(0x41, 2, 0x46)
 		case *ir.CtorPat:
 			p.code.get(n)
 			p.key(pat.Sym.Name)
@@ -534,7 +619,7 @@ func (p *program) stmt(s ir.Stmt, d int) {
 		p.drop()
 	case *ir.If:
 		p.expr(v.Cond)
-		p.rt("truth")
+		p.code.emit(0x41, 2, 0x46)
 		p.rt("scope")
 		p.code.emit(ifOp, void)
 		p.block(v.Then, d+1)
@@ -547,7 +632,7 @@ func (p *program) stmt(s ir.Stmt, d int) {
 	case *ir.While:
 		p.loopHead()
 		p.expr(v.Cond)
-		p.rt("truth")
+		p.code.emit(0x41, 2, 0x46)
 		p.code.emit(0x45, brIf, 1)
 		p.num(0)
 		p.rt("scope")

@@ -1,9 +1,10 @@
 """可执行 Core IR 直接生成 Wasm。值与帧由 lang_rt 维护，控制流由用户模块执行。"""
 
 from ..ir import nodes as ir
-from .wasm import leb, blob
+from ..typesys.model import TK
+from .wasm import OPS, leb, blob
 
-ABI = "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2".split()
+ABI = "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot".split()
 IDS = {entry[1:]: i for i, entry in enumerate(ABI)}
 
 
@@ -103,7 +104,7 @@ def executable(prog: ir.Prog) -> bytes:
                 get(n)
                 expr(p.val)
                 rt("binary")
-                rt("truth")
+                emit(65, 2, 70)
             elif isinstance(p, ir.CtorPat):
                 get(n)
                 key(p.sym.name)
@@ -122,16 +123,52 @@ def executable(prog: ir.Prog) -> bytes:
         for _ in e.arms:
             emit(11)
 
+    slots = {(s.name, f.name): i for s in prog.structs for i, f in enumerate(s.fields)}
+
+    def field(e, raw=False):
+        expr(e.obj)
+        key(e.name)
+        t = e.obj.typ
+        pos = slots.get((t.sym.name, e.name)) if t and t.kind == TK.STRUCT and t.sym else None
+        if pos is None:
+            rt("field")
+            if raw:
+                rt("unbox_int")
+        else:
+            num(pos)
+            rt("int_slot" if raw else "slot")
+
+    # 只在整个子表达式的操作数均为 int 时直发 i64。除、余和移位保留语言检查。
+    def int_op(e):
+        return (isinstance(e, ir.Binary) and e.op in OPS and e.op not in ("/", "%")
+                and e.l.typ and e.l.typ.kind == TK.INT and e.r.typ and e.r.typ.kind == TK.INT)
+
+    def integer(e):
+        if isinstance(e, ir.Const) and e.kind == ir.ConstKind.INT:
+            emit(66)
+            code.extend(leb(e.i64, True))
+        elif int_op(e):
+            integer(e.l)
+            integer(e.r)
+            emit(OPS[e.op])
+        elif isinstance(e, ir.Field):
+            field(e, True)
+        else:
+            expr(e)
+            rt("unbox_int")
+
     def expr(e):
         if e is None:
             num(0)
         elif isinstance(e, ir.Const):
             if e.kind == ir.ConstKind.BOOL:
-                num(int(e.b))
-                rt("boolean")
+                num(1 + int(e.b))
             elif e.kind == ir.ConstKind.INT:
-                key(str(e.i64))
-                rt("int")
+                if -(1 << 30) <= e.i64 < 1 << 30:
+                    num(e.i64 - (1 << 30))
+                else:
+                    integer(e)
+                    rt("box_int")
             elif e.kind == ir.ConstKind.FLOAT:
                 key(str(e.f64))
                 rt("float")
@@ -170,18 +207,22 @@ def executable(prog: ir.Prog) -> bytes:
             expr(e.x)
             rt("unary")
         elif isinstance(e, ir.Binary):
-            if e.op in ("&&", "||"):
+            if int_op(e):
+                integer(e)
+                if OPS[e.op] < 0x60:
+                    emit(65, 1, 106)
+                else:
+                    rt("box_int")
+            elif e.op in ("&&", "||"):
                 expr(e.l)
-                rt("truth")
+                emit(65, 2, 70)
                 emit(4, 127)
                 if e.op == "&&":
                     expr(e.r)
                     emit(5)
-                    num(0)
-                    rt("boolean")
-                else:
                     num(1)
-                    rt("boolean")
+                else:
+                    num(2)
                     emit(5)
                     expr(e.r)
                 emit(11)
@@ -200,13 +241,12 @@ def executable(prog: ir.Prog) -> bytes:
                 rt("put")
         elif isinstance(e, ir.StructLit):
             key(e.struct.name)
-            rt("dict")
+            num(len(e.fields))
+            rt("row")
             for f in e.fields:
                 key(f.name)
-                rt("text")
                 expr(f.val)
-                rt("put")
-            rt("record")
+                rt("member")
         elif isinstance(e, ir.SliceLit):
             seq(e.elems)
             rt("array")
@@ -215,9 +255,7 @@ def executable(prog: ir.Prog) -> bytes:
             expr(e.idx)
             rt("at")
         elif isinstance(e, ir.Field):
-            expr(e.obj)
-            key(e.name)
-            rt("field")
+            field(e)
         elif isinstance(e, ir.Slice):
             expr(e.obj)
             expr(e.lo)
@@ -284,7 +322,7 @@ def executable(prog: ir.Prog) -> bytes:
                 continue
             elif isinstance(s, ir.If):
                 expr(s.cond)
-                rt("truth")
+                emit(65, 2, 70)
                 rt("scope")
                 emit(4, 64)
                 block(s.then, d + 1)
@@ -298,7 +336,7 @@ def executable(prog: ir.Prog) -> bytes:
             elif isinstance(s, ir.While):
                 loop_head()
                 expr(s.cond)
-                rt("truth")
+                emit(65, 2, 70)
                 emit(69, 13, 1)
                 num(0)
                 rt("scope")
@@ -422,7 +460,8 @@ def executable(prog: ir.Prog) -> bytes:
 
     section(
         1,
-        bytes([4]) + b"".join(bytes([96, i] + [127] * i + [1, 127]) for i in range(4)),
+        bytes([7]) + b"".join(bytes([96, i] + [127] * i + [1, 127]) for i in range(4))
+        + bytes([96, 1, 127, 1, 126, 96, 1, 126, 1, 127, 96, 3, 127, 127, 127, 1, 126]),
     )
 
     def imp(s, kind):

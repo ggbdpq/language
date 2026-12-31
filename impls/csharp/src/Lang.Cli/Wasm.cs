@@ -56,6 +56,25 @@ internal sealed class Wasm(HirProg program, Analysis analysis)
         }
     }
 
+    internal static byte? IntOpcode(BinaryOp op) => op switch
+    {
+        BinaryOp.Eq => 0x51,
+        BinaryOp.Ne => 0x52,
+        BinaryOp.Lt => 0x53,
+        BinaryOp.Gt => 0x55,
+        BinaryOp.Le => 0x57,
+        BinaryOp.Ge => 0x59,
+        BinaryOp.Add => 0x7c,
+        BinaryOp.Sub => 0x7d,
+        BinaryOp.Mul => 0x7e,
+        BinaryOp.Div => 0x7f,
+        BinaryOp.Rem => 0x81,
+        BinaryOp.BitAnd => 0x83,
+        BinaryOp.BitOr => 0x84,
+        BinaryOp.BitXor => 0x85,
+        _ => null,
+    };
+
     private T? Type(TypeId? id) => id is null ? null : analysis.Types.Data(id.Value);
 
     private List<FieldDef> Fields(TypeId? id)
@@ -224,21 +243,7 @@ internal sealed class Wasm(HirProg program, Analysis analysis)
                     {
                         BinaryOp.Eq when Type(HirFacts.TypeOf(b.Lhs)) is T.Bool => 0x46,
                         BinaryOp.Ne when Type(HirFacts.TypeOf(b.Lhs)) is T.Bool => 0x47,
-                        BinaryOp.Eq => 0x51,
-                        BinaryOp.Ne => 0x52,
-                        BinaryOp.Lt => 0x53,
-                        BinaryOp.Gt => 0x55,
-                        BinaryOp.Le => 0x57,
-                        BinaryOp.Ge => 0x59,
-                        BinaryOp.Add => 0x7c,
-                        BinaryOp.Sub => 0x7d,
-                        BinaryOp.Mul => 0x7e,
-                        BinaryOp.Div => 0x7f,
-                        BinaryOp.Rem => 0x81,
-                        BinaryOp.BitAnd => 0x83,
-                        BinaryOp.BitOr => 0x84,
-                        BinaryOp.BitXor => 0x85,
-                        _ => throw new InvalidDataException("不支持此运算"),
+                        _ => IntOpcode(b.Op) ?? throw new InvalidDataException("不支持此运算"),
                     });
                     break;
                 case E.AndThen andExpr:

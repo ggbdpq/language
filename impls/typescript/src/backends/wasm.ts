@@ -4,7 +4,7 @@ import { executable } from "./wasm-program.js";
 import type { Type } from "../types/model.js";
 
 const I32 = 0x7f, I64 = 0x7e;
-const ops: Record<string, number> = {
+export const ops: Record<string, number> = {
   "+": 0x7c, "-": 0x7d, "*": 0x7e, "/": 0x7f, "%": 0x81, "&": 0x83, "|": 0x84, "^": 0x85,
   "==": 0x51, "!=": 0x52, "<": 0x53, ">": 0x55, "<=": 0x57, ">=": 0x59,
 };

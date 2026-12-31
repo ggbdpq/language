@@ -64,11 +64,13 @@ def workload(name):
             (path / "stdout.txt").read_text(encoding="utf-8"))
 
 
+static_case = workload("p3")
 checks = [
     ((HERE / "example/main.lang-go").read_text(), "42 1 0\n"),
     workload("p0"),
     workload("p1"),
     workload("p2"),
+    static_case,
     ("""fn add(x: int, b: int): int => x + b
 fn index(i: int, n: int): int requires i >= 0, i < n { return i }
 fn main() {
@@ -145,6 +147,8 @@ def verify(host, command, path):
         same(run([*command, "check", "--contracts"], path), b"contracts: ok\n", host)
         run([*command, "build", "llvm"], path)
         data = ll.read_bytes()
+        if src == static_case[0] and b"@lg_v_" in data:
+            raise AssertionError("immutable function alias prevented static layout")
         hashes.append(sha256(data).hexdigest())
         if i == 0 and b"call void @rt_nonzero" in data:
             raise AssertionError("proved division retains dynamic check")

@@ -85,6 +85,7 @@ class Emitter:
     def __init__(self, p):
         self.p = p
         self.ids = {f.sym: "fn" + str(i) for i, f in enumerate(p.fns)}
+        self.aliases = {}
         self.tags = {}
         self.fields = {}
         self.names = {}
@@ -130,7 +131,7 @@ class Emitter:
         defined = set()
         for s in self.p.structs:
             require(not s.type_params)
-            self.fields[s.name] = [a.name for a in s.fields]
+            self.fields[s.name] = {a.name: a.typ for a in s.fields}
             self.emit("struct " + ident(s.name) + " {")
             for a in s.fields:
                 require(a.typ and (a.typ.kind in (TK.INT, TK.FLOAT, TK.STRING, TK.BOOL)
@@ -166,6 +167,11 @@ class Emitter:
     def block(self, body):
         for s in body:
             if isinstance(s, I.Let):
+                # 固定的顶层函数别名只在调用处替换。传递或返回别名时由 place 拒绝静态布局。
+                if isinstance(s.init, I.FnGet) and not s.local.mutable:
+                    require(s.init.sym in self.ids)
+                    self.aliases[s.local] = s.init.sym
+                    continue
                 name = self.name(s.local)
                 if isinstance(s.init, I.SliceLit):
                     # 不逃逸的数组在词法作用域拥有缓冲，别名、函数参数仅借用。
@@ -191,7 +197,12 @@ class Emitter:
                 old = self.save(lhs) if s.op != "=" else None
                 rhs = self.expr(s.val)
                 if old:
-                    rhs = self.binary(s.op[0], old, rhs, s.target.typ)
+                    t = s.target.typ
+                    if isinstance(s.target, I.Field) and t.kind == TK.UNKNOWN:
+                        obj = s.target.obj.typ
+                        require(obj.kind == TK.STRUCT and obj.sym.name in self.fields)
+                        t = self.fields[obj.sym.name][s.target.name]
+                    rhs = self.binary(s.op[0], old, rhs, t)
                 self.emit(f"{lhs} = {rhs};")
             elif isinstance(s, I.Return):
                 if s.val:
@@ -349,7 +360,10 @@ class Emitter:
             self.emit(f'if (!{done}) die("no matching arm");')
             return result
         if isinstance(x, I.Call):
-            require(not x.callee)
+            target = x.method or x.fn
+            if x.callee:
+                require(isinstance(x.callee, I.LocalGet) and x.callee.local in self.aliases)
+                target = self.aliases[x.callee.local]
             # 接收者先于显式参数求值，按值传给对应的静态方法。
             args = [self.expr(x.recv)] if x.recv else []
             args.extend(self.expr(a) for a in x.args)
@@ -372,7 +386,6 @@ class Emitter:
                 if x.builtin == "println":
                     self.emit("std::putchar(10);")
                 return ""
-            target = x.method or x.fn
             require(target in self.ids)
             call = self.ids[target] + "(" + ", ".join(args) + ")"
             if effect:

@@ -1,8 +1,8 @@
 // 编译可执行 Core IR，Wasm 控制流与函数表直接驱动值运行时。
 import type { IrExpr, IrStmt, IrProg, IrPat, IrLocal } from "../ir/model.js";
-import { leb, blob } from "./wasm.js";
+import { leb, blob, ops } from "./wasm.js";
 const abi =
-  "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2".split(
+  "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot".split(
     " ",
   );
 const ids = new Map(abi.map((a, i) => [a.slice(1), i]));
@@ -77,6 +77,39 @@ export function executable(prog: IrProg): Uint8Array {
         bind(sub, save());
       });
   }
+  const slots = new Map(prog.structs.map(s => [s.name, new Map(s.fields.map((f, i) => [f.name, i]))]));
+  function field(e: Extract<IrExpr, { kind: "field" }>, raw = false) {
+    expr(e.obj);
+    key(e.name);
+    const t = e.obj.typ;
+    const pos = t.kind === "struct" && t.sym ? slots.get(t.sym.name)?.get(e.name) : undefined;
+    if (pos === undefined) {
+      rt("field");
+      if (raw) rt("unbox_int");
+    } else {
+      num(pos);
+      rt(raw ? "int_slot" : "slot");
+    }
+  }
+  function intOp(e: Extract<IrExpr, { kind: "binary" }>) {
+    return e.l.typ.kind === "int" && e.r.typ.kind === "int" && e.op !== "/" && e.op !== "%"
+      ? ops[e.op] : undefined;
+  }
+  // 连续的整数运算留在 i64 操作数栈，除、余和移位仍使用原有检查。
+  function integer(e: IrExpr) {
+    if (e.kind === "const" && e.constKind === "int") {
+      c.push(66, ...leb(e.i64, true));
+    } else if (e.kind === "binary" && intOp(e)) {
+      integer(e.l);
+      integer(e.r);
+      c.push(ops[e.op]!);
+    } else if (e.kind === "field") {
+      field(e, true);
+    } else {
+      expr(e);
+      rt("unbox_int");
+    }
+  }
   function expr(e: IrExpr | undefined): void {
     if (!e) {
       num(0);
@@ -85,13 +118,18 @@ export function executable(prog: IrProg): Uint8Array {
     switch (e.kind) {
       case "const":
         if (e.constKind === "bool") {
-          num(Number(e.b));
-          rt("boolean");
+          num(1 + Number(e.b));
+        } else if (e.constKind === "int") {
+          if (e.i64 >= -1073741824n && e.i64 < 1073741824n) num(Number(e.i64) - 1073741824);
+          else {
+            integer(e);
+            rt("box_int");
+          }
         } else if (e.constKind === "str") {
           key(e.s);
           rt("text");
         } else {
-          key(String(e.constKind === "int" ? e.i64 : e.f64));
+          key(String(e.f64));
           rt(e.constKind);
         }
         break;
@@ -152,18 +190,20 @@ export function executable(prog: IrProg): Uint8Array {
         rt("unary");
         break;
       case "binary":
-        if (e.op === "&&" || e.op === "||") {
+        if (intOp(e)) {
+          integer(e);
+          if (ops[e.op]! < 0x60) c.push(65, 1, 106);
+          else rt("box_int");
+        } else if (e.op === "&&" || e.op === "||") {
           expr(e.l);
-          rt("truth");
+          c.push(65, 2, 70);
           c.push(4, 127);
           if (e.op === "&&") {
             expr(e.r);
             c.push(5);
-            num(0);
-            rt("boolean");
-          } else {
             num(1);
-            rt("boolean");
+          } else {
+            num(2);
             c.push(5);
             expr(e.r);
           }
@@ -184,7 +224,7 @@ export function executable(prog: IrProg): Uint8Array {
             get(n);
             expr(pat.val);
             rt("binary");
-            rt("truth");
+            c.push(65, 2, 70);
           } else if (pat.kind === "ctor_pat") {
             get(n);
             key(pat.sym!.name);
@@ -217,14 +257,13 @@ export function executable(prog: IrProg): Uint8Array {
         break;
       case "struct_lit":
         key(e.struct!.name);
-        rt("dict");
+        num(e.fields.length);
+        rt("row");
         for (const f of e.fields) {
           key(f.name);
-          rt("text");
           expr(f.val);
-          rt("put");
+          rt("member");
         }
-        rt("record");
         break;
       case "index":
         expr(e.obj);
@@ -232,9 +271,7 @@ export function executable(prog: IrProg): Uint8Array {
         rt("at");
         break;
       case "field":
-        expr(e.obj);
-        key(e.name);
-        rt("field");
+        field(e);
         break;
       case "range":
         expr(e.lo);
@@ -303,7 +340,7 @@ export function executable(prog: IrProg): Uint8Array {
         }
         case "if":
           expr(s.cond);
-          rt("truth");
+          c.push(65, 2, 70);
           rt("scope");
           c.push(4, 64);
           block(s.then, depth + 1);
@@ -317,7 +354,7 @@ export function executable(prog: IrProg): Uint8Array {
         case "while":
           loopHead();
           expr(s.cond);
-          rt("truth");
+          c.push(65, 2, 70);
           c.push(69, 13, 1);
           num(0);
           rt("scope");
@@ -437,8 +474,9 @@ export function executable(prog: IrProg): Uint8Array {
     ...kind,
   ];
   section(1, [
-    4,
+    7,
     ...[0, 1, 2, 3].flatMap((i) => [96, i, ...Array(i).fill(127), 1, 127]),
+    96, 1, 127, 1, 126, 96, 1, 126, 1, 127, 96, 3, 127, 127, 127, 1, 126,
   ]);
   section(2, [
     ...leb(abi.length + 2),

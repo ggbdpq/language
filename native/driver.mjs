@@ -79,7 +79,8 @@ function compile(dir) {
         throw err
     }
     if (source.toString('ascii', 0, 8) === '// typed') {
-        const ll = run('clang++', [...flags, '-std=c++17', '-fwrapv', '-ffp-contract=off',
+        // Clang 可能在优化后的 IR 保留 DIFile。不要把本次构建的随机临时目录写入产物。
+        const ll = run('clang++', [...flags, '-std=c++17', '-fwrapv', '-ffp-contract=off', '-fdebug-compilation-dir=.',
             '-S', '-emit-llvm', '-x', 'c++', '-', '-o', '-'], dir, source)
         return { ll, typed: true }
     }

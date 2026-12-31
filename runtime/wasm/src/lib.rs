@@ -40,6 +40,7 @@ enum V {
     Float(f64),
     Bool(bool),
     Str(String),
+    FieldName(Id),
     List(Vec<Id>),
     Floats(Vec<f64>),
     FloatIter(Vec<f64>, usize),
@@ -204,7 +205,10 @@ impl Store {
         }
     }
     fn num(&self, i: Id) -> i64 {
-        if let Int(n) = &*self.scalar(i) {
+        if i >= TAG {
+            return i64::from(i - TAG) - BIAS;
+        }
+        if let Int(n) = self.val(i) {
             *n
         } else {
             panic!("expected int")
@@ -248,6 +252,7 @@ impl Store {
             Int(x) => x.to_string(),
             Float(x) => x.to_string(),
             Bool(x) => x.to_string(),
+            FieldName(p) => name(p).to_owned(),
             Str(x) => {
                 if quote {
                     serde_json::to_string(x).unwrap()
@@ -335,6 +340,7 @@ impl Store {
             return l == r;
         }
         match (self.val(l), self.val(r)) {
+            (FieldName(p), Str(t)) | (Str(t), FieldName(p)) => name(p) == t,
             (Enum(t, a), Enum(u, b)) => {
                 t == u && a.len() == b.len() && a.iter().zip(b).all(|(&a, &b)| self.equal(a, b))
             }
@@ -531,6 +537,24 @@ impl Store {
             args,
         });
         index
+    }
+    // 声明位置是提示。不同类型的同名字段、旧模块和内建 error 仍须核对键。
+    fn field_pos(&self, fields: &Pairs, p: Id, pos: usize) -> usize {
+        let matches_key = |&(k, _): &(Id, Id)| match self.val(k) {
+            FieldName(id) => *id == p,
+            Str(t) => t == name(&p),
+            _ => false,
+        };
+        if fields.get(pos).is_some_and(matches_key) {
+            return pos;
+        }
+        fields.iter().position(matches_key).expect("missing field")
+    }
+    fn slot_value(&self, obj: Id, p: Id, pos: Id) -> Id {
+        let Rec(_, fields) = self.val(self.deref(obj)) else {
+            panic!("bad receiver")
+        };
+        fields[self.field_pos(fields, p, pos as usize)].1
     }
     fn method_id(&self, p: Id, receiver: Id) -> Id {
         let Rec(tag, _) = self.val(self.deref(receiver)) else {
@@ -828,22 +852,48 @@ export!(
         i
     }
 );
+// 静态整数表达式内部使用 i64，仅在与通用值互通时装箱或解码。
+#[unsafe(no_mangle)]
+pub extern "C" fn unbox_int(i: Id) -> i64 {
+    STATE.with_borrow(|s| s.num(i))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn box_int(n: i64) -> Id {
+    STATE.with_borrow_mut(|s| s.newval(Int(n)))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn int_slot(i: Id, p: Id, pos: Id) -> i64 {
+    STATE.with_borrow(|s| s.num(s.slot_value(i, p, pos)))
+}
+export!(slot(i, p, pos) | s | s.slot_value(i, p, pos));
+// 结构体字面量已验证字段和顺序，直接构造并保留初始化顺序。
+export!(
+    row(p, n)
+        | s
+        | s.newval(Rec(
+            name(&p).into(),
+            Vec::with_capacity(n.min(65536) as usize)
+        ))
+);
+export!(
+    member(i, p, x) | s | {
+        let key = s.newval(FieldName(p));
+        let value = s.copy(x);
+        let Rec(_, fields) = &mut s.vals[i as usize] else {
+            panic!("bad record")
+        };
+        fields.push((key, value));
+        i
+    }
+);
 export!(at(i, k) | s | s.get_item(i, k));
 export!(
     field(i, p) | s | {
         let Rec(_, fields) = s.val(s.deref(i)) else {
             panic!("bad receiver")
         };
-        // 不同记录可以共用字段名，也可按不同次序初始化。命中槽位仍要核对名称。
         let slot = p as usize % s.field_slots.len();
-        let field = name(&p);
-        let matches_key = |&(k, _): &(Id, Id)| matches!(s.val(k),Str(t) if t==field);
-        if let Some(pair) = fields.get(s.field_slots[slot])
-            && matches_key(pair)
-        {
-            return pair.1;
-        }
-        let pos = fields.iter().position(matches_key).expect("missing field");
+        let pos = s.field_pos(fields, p, s.field_slots[slot]);
         let value = fields[pos].1;
         s.field_slots[slot] = pos;
         value

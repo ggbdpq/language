@@ -40,8 +40,10 @@ func (c *code) blob(b []byte) { c.index(len(b)); c.emit(b...) }
 func (c *code) get(slot int)  { c.emit(0x20); c.index(slot) }
 func (c *code) set(slot int)  { c.emit(0x21); c.index(slot) }
 
-func (c *code) integer(n int64) {
-	c.emit(0x42)
+func (c *code) integer(n int64) { c.signedConst(0x42, n) }
+
+func (c *code) signedConst(op byte, n int64) {
+	c.emit(op)
 
 	for n < -64 || n > 63 {
 		c.emit(byte(n&127) | 128)

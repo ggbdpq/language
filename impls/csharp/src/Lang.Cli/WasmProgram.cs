@@ -13,7 +13,7 @@ namespace Lang.Cli;
 // 用户函数用 call_indirect 调用，标准库的值与帧操作使用静态导入。
 internal sealed class WasmProgram(HirProg prog, Analysis analysis)
 {
-    private static readonly string[] Abi = "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2".Split(' ');
+    private static readonly string[] Abi = "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot".Split(' ');
     private static readonly Dictionary<string, int> Ids = Abi.Select((key, i) => (key, i)).ToDictionary(t => t.key[1..], t => t.i);
     private readonly Bytes data = [];
     private readonly Dictionary<string, int> offsets = [];
@@ -106,7 +106,7 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
                     Get(n);
                     Literal(l.Value);
                     Rt("binary");
-                    Rt("truth");
+                    code.Emit(65, 2, 70);
                     break;
                 case HirPat.Ctor p:
                     Get(n);
@@ -129,21 +129,67 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
         code.Add(0);
         foreach (var _ in m.Arms) code.Add(11);
     }
+    private T? ExprType(E e) => HirFacts.TypeOf(e) is { } id ? analysis.Types.Data(id) : null;
+    private void Field(E.Field f, bool raw)
+    {
+        Expr(f.Obj);
+        Key(f.Name);
+        int pos = ExprType(f.Obj) is T.Struct s
+            ? analysis.Types.GetStruct(s.Def).Fields.FindIndex(x => x.Name == f.Name) : -1;
+        if (pos >= 0)
+        {
+            Num(pos);
+            Rt(raw ? "int_slot" : "slot");
+        }
+        else
+        {
+            Rt("field");
+            if (raw) Rt("unbox_int");
+        }
+    }
+    private byte? IntOp(E.Binary b) =>
+        b.Op is not (BinaryOp.Div or BinaryOp.Rem) && ExprType(b.Lhs) is T.Int && ExprType(b.Rhs) is T.Int
+            ? Wasm.IntOpcode(b.Op) : null;
+    private void Integer(E e)
+    {
+        switch (e)
+        {
+            case E.Lit l when l.Value.Kind == LitKind.Int:
+                code.Const(66, l.Value.I64);
+                break;
+            case E.Field f:
+                Field(f, true);
+                break;
+            case E.Binary b when IntOp(b) is byte op:
+                Integer(b.Lhs);
+                Integer(b.Rhs);
+                code.Add(op);
+                break;
+            default:
+                Expr(e);
+                Rt("unbox_int");
+                break;
+        }
+    }
     private void Literal(HirLit v)
     {
         switch (v.Kind)
         {
             case LitKind.Int:
-                Key(v.I64.ToString(CultureInfo.InvariantCulture));
-                Rt("int");
+                if (v.I64 is >= -1073741824 and < 1073741824)
+                    Num((int)v.I64 - 1073741824);
+                else
+                {
+                    code.Const(66, v.I64);
+                    Rt("box_int");
+                }
                 break;
             case LitKind.Float:
                 Key(v.F64.ToString("R", CultureInfo.InvariantCulture));
                 Rt("float");
                 break;
             case LitKind.Bool:
-                Num(v.B ? 1 : 0);
-                Rt("boolean");
+                Num(v.B ? 2 : 1);
                 break;
             case LitKind.Str:
                 Key(v.S);
@@ -223,6 +269,13 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
                 Expr(u.Expr);
                 Rt("unary");
                 break;
+            case E.Binary b when IntOp(b) is byte op:
+                Integer(b.Lhs);
+                Integer(b.Rhs);
+                code.Add(op);
+                if (op < 0x60) code.Emit(65, 1, 106);
+                else Rt("box_int");
+                break;
             case E.Binary b:
                 Key(b.Op switch
                 {
@@ -250,20 +303,18 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
                 break;
             case E.AndThen a:
                 Expr(a.Lhs);
-                Rt("truth");
+                code.Emit(65, 2, 70);
                 code.Emit(4, 127);
                 Expr(a.Rhs);
                 code.Add(5);
-                Num(0);
-                Rt("boolean");
+                Num(1);
                 code.Add(11);
                 break;
             case E.OrElse o:
                 Expr(o.Lhs);
-                Rt("truth");
+                code.Emit(65, 2, 70);
                 code.Emit(4, 127);
-                Num(1);
-                Rt("boolean");
+                Num(2);
                 code.Add(5);
                 Expr(o.Rhs);
                 code.Add(11);
@@ -282,15 +333,14 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
                 break;
             case E.StructLit s:
                 Symbol(s.StructSym);
-                Rt("dict");
+                Num(s.Fields.Count);
+                Rt("row");
                 foreach (var f in s.Fields)
                 {
                     Key(f.Name);
-                    Rt("text");
                     Expr(f.Value);
-                    Rt("put");
+                    Rt("member");
                 }
-                Rt("record");
                 break;
             case E.ArrayLit arr:
                 Seq(arr.Elems);
@@ -302,9 +352,7 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
                 Rt("at");
                 break;
             case E.Field f:
-                Expr(f.Obj);
-                Key(f.Name);
-                Rt("field");
+                Field(f, false);
                 break;
             case E.Slice s:
                 Expr(s.Obj);
@@ -393,7 +441,7 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
                     continue;
                 case S.If b:
                     Expr(b.Cond);
-                    Rt("truth");
+                    code.Emit(65, 2, 70);
                     Rt("scope");
                     code.Emit(4, 64);
                     Block(b.Then, d + 1);
@@ -405,7 +453,7 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
                 case S.While w:
                     LoopHead();
                     Expr(w.Cond);
-                    Rt("truth");
+                    code.Emit(65, 2, 70);
                     code.Emit(69, 13, 1);
                     Num(0); Rt("scope"); code.Add(26);
                     Block(w.Body);
@@ -549,14 +597,14 @@ internal sealed class WasmProgram(HirProg prog, Analysis analysis)
             mod.Add(tag);
             mod.Blob(bytes);
         }
-        var types = new Bytes{
-4};
+        var types = new Bytes { 7 };
         for (byte i = 0; i < 4; i++)
         {
             types.Emit(96, i);
             for (int j = 0; j < i; j++) types.Add(127);
             types.Emit(1, 127);
         }
+        types.Emit(96, 1, 127, 1, 126, 96, 1, 126, 1, 127, 96, 3, 127, 127, 127, 1, 126);
         Section(1, types);
         var imports = new Bytes();
         imports.Index(Abi.Length + 2);

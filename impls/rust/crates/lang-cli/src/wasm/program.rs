@@ -2,7 +2,7 @@
 use super::*;
 use lang_core::SymbolId;
 use lang_hir::{HirAssign, HirLit, HirMatchArm, HirParam};
-const ABI: &str = "0reset 0list 0dict 1reference 1int 1float 1text 1boolean 1truth 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2record 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2";
+const ABI: &str = "0reset 0list 0dict 1reference 1float 1text 1get 1arg 1closure 1leave 1iter 1advance 1current 1failed 1scope 1unscope 2define 2assign 2append 2at 2field 2variant 2tag 2payload 2range 2unary 2builtin 2enter 2method 3put 3binary 3slice 0mark 1reclaim 1array 2sum 2param 1snapshot 1enter0 2enter1 3enter2 2method1 3method2 1builtin0 2builtin1 3builtin2 1variant0 2variant1 3variant2 4unbox_int 5box_int 6int_slot 2row 3member 3slot";
 
 struct Program<'a> {
     a: &'a Analysis,
@@ -94,7 +94,7 @@ impl Program<'_> {
                     self.get(n);
                     self.literal(lit);
                     self.rt("binary");
-                    self.rt("truth")
+                    self.emit(&[65, 2, 70])
                 }
                 HirPat::Ctor { ctor_sym, .. } => {
                     self.get(n);
@@ -116,11 +116,63 @@ impl Program<'_> {
         self.code.extend(std::iter::repeat_n(11, arms.len()));
         Ok(())
     }
+    fn field(&mut self, obj: &E, name: &str, raw: bool) -> Res<()> {
+        self.expr(obj)?;
+        self.key(name);
+        if let Some(T::Struct(def)) = type_of(obj).map(|id| self.a.types.data(id))
+            && let Some(pos) = self
+                .a
+                .types
+                .struct_def(*def)
+                .fields
+                .iter()
+                .position(|f| f.name == name)
+        {
+            self.num(pos);
+            self.rt(if raw { "int_slot" } else { "slot" });
+        } else {
+            self.rt("field");
+            if raw {
+                self.rt("unbox_int")
+            }
+        }
+        Ok(())
+    }
+    fn int_op(&self, e: &E) -> Option<u8> {
+        let E::Binary { lhs, rhs, op, .. } = e else {
+            return None;
+        };
+        let int = |x: &E| matches!(type_of(x).map(|id| self.a.types.data(id)), Some(T::Int));
+        if !int(lhs) || !int(rhs) || matches!(op, B::Div | B::Rem) {
+            return None;
+        }
+        int_opcode(op)
+    }
+    fn integer(&mut self, e: &E) -> Res<()> {
+        match e {
+            E::Lit(l) if matches!(l.kind, LitKind::Int) => constant(&mut self.code, 66, l.i64),
+            E::Field { obj, name, .. } => self.field(obj, name, true)?,
+            E::Binary { lhs, rhs, .. } if self.int_op(e).is_some() => {
+                self.integer(lhs)?;
+                self.integer(rhs)?;
+                self.code.push(self.int_op(e).unwrap());
+            }
+            _ => {
+                self.expr(e)?;
+                self.rt("unbox_int")
+            }
+        }
+        Ok(())
+    }
     fn literal(&mut self, l: &HirLit) {
         match l.kind {
             LitKind::Int => {
-                self.key(&l.i64.to_string());
-                self.rt("int")
+                if (-(1 << 30)..(1 << 30)).contains(&l.i64) {
+                    constant(&mut self.code, 65, l.i64 - (1 << 30));
+                } else {
+                    constant(&mut self.code, 66, l.i64);
+                    self.rt("box_int")
+                }
             }
             LitKind::Float => {
                 self.key(&l.f64.to_string());
@@ -130,10 +182,7 @@ impl Program<'_> {
                 self.key(&l.s);
                 self.rt("text")
             }
-            LitKind::Bool => {
-                self.num(l.b as usize);
-                self.rt("boolean")
-            }
+            LitKind::Bool => self.num(1 + l.b as usize),
         }
     }
     fn call_args(&mut self, kind: &str, recv: Option<&E>, args: &[E]) -> Res<()> {
@@ -227,6 +276,17 @@ impl Program<'_> {
                 self.rt("unary")
             }
             E::Binary { lhs, rhs, op, .. } => {
+                if let Some(byte) = self.int_op(e) {
+                    self.integer(lhs)?;
+                    self.integer(rhs)?;
+                    self.code.push(byte);
+                    if byte < 0x60 {
+                        self.emit(&[65, 1, 106]);
+                    } else {
+                        self.rt("box_int");
+                    }
+                    return Ok(());
+                }
                 self.key(match op {
                     B::Add => "+",
                     B::Sub => "-",
@@ -251,16 +311,14 @@ impl Program<'_> {
             }
             E::AndThen { lhs, rhs, .. } | E::OrElse { lhs, rhs, .. } => {
                 self.expr(lhs)?;
-                self.rt("truth");
+                self.emit(&[65, 2, 70]);
                 self.emit(&[4, 127]);
                 if matches!(e, E::AndThen { .. }) {
                     self.expr(rhs)?;
                     self.code.push(5);
-                    self.num(0);
-                    self.rt("boolean")
+                    self.num(1)
                 } else {
-                    self.num(1);
-                    self.rt("boolean");
+                    self.num(2);
                     self.code.push(5);
                     self.expr(rhs)?
                 }
@@ -284,14 +342,13 @@ impl Program<'_> {
                 struct_sym, fields, ..
             } => {
                 self.sym(*struct_sym)?;
-                self.rt("dict");
+                self.num(fields.len());
+                self.rt("row");
                 for (k, v) in fields {
                     self.key(k);
-                    self.rt("text");
                     self.expr(v)?;
-                    self.rt("put")
+                    self.rt("member")
                 }
-                self.rt("record")
             }
             E::ArrayLit { elems, .. } => {
                 self.seq(elems)?;
@@ -302,11 +359,7 @@ impl Program<'_> {
                 self.expr(idx)?;
                 self.rt("at")
             }
-            E::Field { obj, name, .. } => {
-                self.expr(obj)?;
-                self.key(name);
-                self.rt("field")
-            }
+            E::Field { obj, name, .. } => self.field(obj, name, false)?,
             E::Range { lo, hi, .. } => {
                 self.expr(lo)?;
                 self.expr(hi)?;
@@ -400,7 +453,7 @@ impl Program<'_> {
                     cond, then, els, ..
                 } => {
                     self.expr(cond)?;
-                    self.rt("truth");
+                    self.emit(&[65, 2, 70]);
                     self.rt("scope");
                     self.emit(&[4, 64]);
                     self.block(then, d + 1)?;
@@ -415,7 +468,7 @@ impl Program<'_> {
                 S::While { cond, body, .. } => {
                     self.loop_head();
                     self.expr(cond)?;
-                    self.rt("truth");
+                    self.emit(&[65, 2, 70]);
                     self.emit(&[69, 13, 1]);
                     self.num(0);
                     self.rt("scope");
@@ -548,12 +601,15 @@ impl Program<'_> {
 }
 pub(super) fn generate(prog: &HirProg, a: &Analysis) -> Res<Vec<u8>> {
     let mut module = vec![0, 97, 115, 109, 1, 0, 0, 0];
-    let mut types = vec![4];
+    let mut types = vec![7];
     for i in 0..4u8 {
         types.extend([96, i]);
         types.extend(std::iter::repeat_n(127, i as usize));
         types.extend([1, 127])
     }
+    types.extend([
+        96, 1, I32, 1, I64, 96, 1, I64, 1, I32, 96, 3, I32, I32, I32, 1, I64,
+    ]);
     section(&mut module, 1, &types);
     let count = ABI.split_whitespace().count();
     let mut imports = vec![];

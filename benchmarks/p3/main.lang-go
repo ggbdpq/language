@@ -1,0 +1,27 @@
+struct Entry {
+    price: int
+    qty: int
+}
+struct Other {
+    qty: int
+    price: int
+}
+
+fn amount(e: Entry): int => e.price * e.qty
+fn difference(x: int, y: int): int => x - y
+
+fn main() {
+    let quote = amount
+    var e = Entry{price: 12, qty: 3}
+    let o = Other{qty: 5, price: 8}
+    let before = e
+    e.price += 2
+    println(quote(e), before.price, o.price, o.qty)
+    var sum = 0
+    for i in 0..2000 {
+        if i < 1000 { sum += quote(e) }
+    }
+    let sub = difference
+    println(sum, sub(1073741824, 1), sub(0, 1073741824))
+    println(1073741823 < 1073741824, -1073741824 < -1073741823, 2 > 1)
+}
