@@ -178,11 +178,11 @@ extern "C" {
 // 循环头是安全点。旧槽位（包括调用者的临时值和迭代器）不移动。
 // 只复制被旧对象引用的新增值。先登记新编号，避免共享引用和环被重复复制。
 W lg_v_mark() { return W(heap.size()); }
-W lg_v_reclaim(W base) {
+W lg_v_release(W base, W root) {
     static size_t next = 512;
     // 内层回收不能持续推迟外层回收。
     static W lastBase = 0;
-    if (heap.size() < size_t(base) + 512 || (heap.size() < next && base >= lastBase)) return 0;
+    if (heap.size() < size_t(base) + 512 || (heap.size() < next && base >= lastBase)) return root;
     lastBase = base;
     vector<W> forwarded(heap.size() - size_t(base));
     std::deque<Value> live;
@@ -200,13 +200,15 @@ W lg_v_reclaim(W base) {
         for (auto &k : v.keys) visit(k);
         for (auto &x : v.items) visit(x);
     };
+    visit(root);
     for (W i = 0; i < base; ++i) scan(heap[size_t(i)]);
     for (size_t i = 0; i < live.size(); ++i) scan(live[i]);
     heap.erase(heap.begin() + base, heap.end());
     for (auto &v : live) heap.emplace_back(std::move(v));
     next = heap.size() + std::max<size_t>(512, heap.size() / 2);
-    return 0;
+    return root;
 }
+W lg_v_reclaim(W base) { return lg_v_release(base, 0); }
 W lg_v_integer(W n) { return make(Int, n); }
 W lg_v_boolean(W n) { return make(Bool, !!n); }
 W lg_v_truth(W id) { return as(id, Bool).n; }

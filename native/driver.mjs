@@ -12,7 +12,7 @@ const runtime = join(home, 'runtime.c')
 const lower = join(home, 'lower.py')
 const values = join(home, 'values.cpp')
 const hash = data => createHash('sha256').update(data).digest('hex')
-const fingerprint = hash(Buffer.concat([core, ...[runtime, lower, values, import.meta.filename].map(f => readFileSync(f))]))
+const fingerprint = hash(Buffer.concat([core, ...[runtime, lower, join(home, 'typed.py'), values, import.meta.filename].map(f => readFileSync(f))]))
 const flags = ['-O3', '-Wno-override-module']
 const install = join(home, 'out', host)
 const suffix = process.platform === 'win32' ? '.exe' : ''
@@ -56,7 +56,7 @@ function bootstrap(dir) {
 }
 
 // 标量语法由核心自己识别。仅解析/类型诊断允许进入标准前端；
-// 绝不吞掉自举、进程或链接失败。两路最终都由当前种子的 compiler 发射 LLVM。
+// 绝不吞掉自举、进程或链接失败。静态布局交给 Clang，动态值仍由自举核心生成。
 function compile(dir) {
     const files = readdirSync('.').filter(f => f.endsWith('.lang-go') && !f.endsWith('_test.lang-go'))
     let diagnostic
@@ -78,6 +78,11 @@ function compile(dir) {
         if (diagnostic) throw Error(diagnostic + '\n' + err.message)
         throw err
     }
+    if (source.toString('ascii', 0, 8) === '// typed') {
+        const ll = run('clang++', [...flags, '-std=c++17', '-fwrapv', '-ffp-contract=off',
+            '-S', '-emit-llvm', '-x', 'c++', '-', '-o', '-'], dir, source)
+        return { ll, typed: true }
+    }
     return { ll: run(compiler, ['--lowered'], dir, source), boxed: true }
 }
 
@@ -85,7 +90,7 @@ function build(dir, out) {
     if (!existsSync(compiler) || readFileSync(join(install, 'stamp'), 'utf8') !== fingerprint) {
         throw Error('请先使用本套 CLI 执行 bootstrap')
     }
-    const { ll, boxed } = compile(dir)
+    const { ll, boxed, typed } = compile(dir)
     if (mode === 'contracts') {
         console.log('contracts: ok')
         return
@@ -93,10 +98,10 @@ function build(dir, out) {
     const file = join(dir, 'main.ll')
     writeFileSync(file, ll)
     if (mode === 'native') {
-        if (!ll.includes('define i64 @lg_main()')) throw Error('native 需要 fn main()')
+        if (!/^define (?:dso_local )?(?:noundef )?i64 @lg_main\(\)/m.test(ll.toString())) throw Error('native 需要 fn main()')
         const objects = [join(install, 'runtime.o')]
         if (boxed) objects.push(join(install, 'values.o'))
-        run(boxed ? 'clang++' : 'clang', [...flags, file, ...objects, '-o', join(dir, 'main' + suffix)], dir)
+        run(boxed || typed ? 'clang++' : 'clang', [...flags, file, ...objects, '-o', join(dir, 'main' + suffix)], dir)
         renameSync(join(dir, 'main' + suffix), join(out, 'main' + suffix))
         console.log('out/main' + suffix)
     } else {

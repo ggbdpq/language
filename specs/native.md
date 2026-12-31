@@ -19,7 +19,7 @@ cd native/example
 ./out/main
 ```
 
-最后一行输出 `42 1 0`。生成的 `out/main.ll` 是 LLVM IR，`out/main` 是本机可执行文件。另四套 CLI 使用相同动词。在程序目录执行，目录即包；按现有装载规则展开 import，排除 *_test.lang-go。两条生成路径均由本套已引导的 compiler 发射 LLVM，不通过 Go 或 JS 转译用户程序。Node 负责调度进程和发布产物。构建失败应看退出码，不能把旧文件当成本次结果。
+最后一行输出 `42 1 0`。生成的 `out/main.ll` 是 LLVM IR，`out/main` 是本机可执行文件。另四套 CLI 使用相同动词。在程序目录执行，目录即包；按现有装载规则展开 import，排除 *_test.lang-go。标量与装箱路径由自举核心发射 LLVM，静态布局路径由 Clang 发射 LLVM，不通过 Go 或 JS 转译用户程序。Node 负责调度进程和发布产物。构建失败应看退出码，不能把旧文件当成本次结果。
 
 ## 如何确认能编译自己
 
@@ -33,8 +33,8 @@ C 运行时提供标量输入输出、边界检查、字符串、数组和按进
 ## 原生目标的语言范围
 
 - 标量快路径：单文件 main.lang-go 先由自举核心直接分析。保留递归、管道、条件、短路、分支和循环，64 位 int、bool、ASCII 字符串及显式类型一维数组，链接 runtime.o。
-- 扩展路径：多文件或标量前端给出语言诊断时，由仓库的 load_analyze 装载、解析、解析名字、检查类型并产生 Core IR。[适配器](../native/lower.py)将分支、循环、匹配、? 提前返回和提升后的闭包降为标量函数；同一个原生核心将其翻译为 LLVM。声明运行时原语的内部模式仅用于适配器输出，不支持用户 FFI。自举、进程或链接失败不会触发其他后端。最终二进制不需要 Python、Node 或语言解释器。
-- [扩展运行时](../native/values.cpp)：浮点、Unicode 码点、数组、插入序 map、结构体及方法、枚举、Option/Result、擦除泛型、引用捕获、JSON、同步 Task 与 1024 槽 FIFO channel。区间 [−2⁶², 2⁶²) 内的整数直接编码，布尔值复用固定槽位。较大的映射用哈希表索引有序键值。循环头按分配量回收临时对象，循环外仍按进程回收。见[动态值回归与测量](../benchmarks/p0/README.md)。普通标量路径不链接该运行时。
+- 扩展路径：多文件或标量前端给出语言诊断时，由仓库的 load_analyze 装载、解析、解析名字、检查类型并产生 Core IR。[静态布局](../native/typed.py)对支持的模块生成 C++17 中间表示，再由 clang++ 生成 LLVM。结构体与枚举采用具体字段，泛型函数通过模板单态化；局部数组用 RAII 管理，非逃逸参数借用，遍历时缓存长度。无法保证布局或生命周期时整模块走装箱路径：[适配器](../native/lower.py)将分支、循环、匹配、? 提前返回和提升后的闭包降为标量函数；同一个原生核心将其翻译为 LLVM。声明运行时原语的内部模式仅用于适配器输出，不支持用户 FFI。自举、进程或链接失败不会触发其他后端。最终二进制不需要 Python、Node 或语言解释器。
+- [扩展运行时](../native/values.cpp)：浮点、Unicode 码点、数组、插入序 map、结构体及方法、枚举、Option/Result、擦除泛型、引用捕获、JSON、同步 Task 与 1024 槽 FIFO channel。区间 [−2⁶², 2⁶²) 内的整数直接编码，布尔值复用固定槽位。较大的映射用哈希表索引有序键值。循环头和函数返回时按分配量回收临时对象，保留逃逸对象。见[动态值回归与测量](../benchmarks/p0/README.md)。普通标量路径不链接该运行时。
 - 契约语法仍限原标量子集，标准前端不支持 requires/ensures。超出范围的组合会拒绝，不删除契约重试。模块装载沿用仓库现有规则。
 - 契约由原生核心解析并静态裁决。使用 `check --contracts`、`build llvm` 或 `build native`；常规 check、fmt、verify、inspect 和重构没有扩展到含契约语法的文件。诊断是源码行号加文本，不是原 Agent JSON 协议。
 
@@ -63,3 +63,8 @@ fn positive(x: int): int requires x >= 1 ensures result > 0 {
 - 31 个 check：各宿主独立执行 check --json，以多重集核对 code、ruleId、severity、primarySpan.start.line。省略的期望 ruleId 从规则目录补齐；显式 null 表示无锚（行 0），缺字段不等价。另要求 build llvm、build native 均退出 1，完整报告诊断码和行号，不发布产物、不执行错误程序。诊断只计一次，不把负例算作成功运行。
 
 新测试不依赖 Wasmtime 或浏览器。独立性能对照用 [native.mjs](../benchmarks/checkout/native.mjs)，另需 ICHOR 和 ICHOR_SRC 分别指向 Ichor 编译器和对应源码目录。执行 `node benchmarks/checkout/native.mjs`，三者都使用同一生成循环，校验和不一致时立即退出。
+
+## 多商品回归
+
+五套 CLI 构建并自举后，在仓库根运行 `python3 native/stress.py` 比较 1000 和 100000 次闭包调用及 map 更新，峰值 RSS 增幅超过 8 MiB 时报错。需 macOS time 或 GNU time。
+设置 ICHOR 为编译器绝对路径、ICHOR_SRC 为对应源码树后运行 `python3 native/cart.py`。如用 macOS 沙箱，可设置 LOCALSB 为双方共用的策略文件，TMPDIR 指向允许访问的临时目录。先独立校验边界和周期，再对每单 4、32、128 件各跑 20 万单。计时含进程启动，不含构建；另采集 5 次峰值 RSS。两种语言使用各自的购物车实现，不是同一数据布局的微基准。
