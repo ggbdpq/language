@@ -634,7 +634,7 @@ class GoGen:
         if arm is not None:
             name = arm_bind_name(arm)
             if name != "_":
-                self.w(f"{name} := {tmp}{field}")
+                self.w(f"{name} := {arm_value(arm, tmp, field)}")
                 self.w(f"_ = {name}")  # 臂体未用时消 Go unused
             self.emit_arm_stmt(arm)
         self.indent -= 1
@@ -999,7 +999,7 @@ class GoGen:
         self.indent += 1
         name = arm_bind_name(arm)
         if name != "_":
-            self.w(f"{name} := {tmp}{field}")
+            self.w(f"{name} := {arm_value(arm, tmp, field)}")
             self.w(f"_ = {name}")
         self.emit_arm_return(arm)
         self.indent -= 1
@@ -1082,6 +1082,15 @@ def split_algebraic(m: I.Match, pos_name: str, neg_name: str):
             elif arm.pat.sym.name == neg_name:
                 neg = arm
     return pos, neg
+
+
+def arm_value(arm: I.Arm, tmp: str, field: str) -> str:
+    value = tmp + field
+    if field == ".v" and isinstance(arm.pat, I.CtorPat) and arm.pat.subs:
+        bp = arm.pat.subs[0]
+        if isinstance(bp, I.BindPat) and bp.typ and not _is_any(bp.typ):
+            return f"langGoTo[{go_type_of(bp.typ)}]({value})"
+    return value
 
 
 def arm_bind_name(arm: I.Arm) -> str:

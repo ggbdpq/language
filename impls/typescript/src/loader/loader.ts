@@ -3,6 +3,7 @@
 // 递归展开 import "./x"（文件或目录），限制在根目录树内；
 // 循环导入报错，菱形导入（多处导同一库）静默去重。错误消息与 Go 参考实现逐字对齐。
 
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { parseSource } from "../pipeline/pipeline.js";
@@ -66,6 +67,14 @@ class Loader {
     }
     let stmts: Stmt[];
     try {
+      const home = process.env["LANG_GO_NATIVE_HOME"];
+      if (home && path.isAbsolute(home) && /requires|ensures/.test(src)) {
+        const r = spawnSync(process.execPath, [path.join(home, "driver.mjs"), "typescript", "frontend", toRel(this.root, ap)],
+          { cwd: this.root, input: src, encoding: "utf8", maxBuffer: 64 << 20 });
+        if (r.error) throw r.error;
+        if (r.status !== 0) throw new Error(r.stderr.trim());
+        src = r.stdout;
+      }
       stmts = parseSource(src, toRel(this.root, ap));
     } catch (e) {
       throw new Error(`${path.basename(ap)}: ${String(e)}`);

@@ -18,7 +18,32 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+
+fn contract_source(root: &Path, rel: &str, source: String) -> std::io::Result<String> {
+    let home = PathBuf::from(std::env::var_os("LANG_GO_NATIVE_HOME").unwrap_or_default());
+    if !home.is_absolute() || !(source.contains("requires") || source.contains("ensures")) {
+        return Ok(source);
+    }
+    let mut child = Command::new("node")
+        .arg(home.join("driver.mjs"))
+        .args(["rust", "frontend", rel])
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    child.stdin.take().unwrap().write_all(source.as_bytes())?;
+    let result = child.wait_with_output()?;
+    if !result.status.success() {
+        return Err(std::io::Error::other(
+            String::from_utf8_lossy(&result.stderr).into_owned(),
+        ));
+    }
+    String::from_utf8(result.stdout).map_err(std::io::Error::other)
+}
 
 /// 一条 import 声明：源码原文路径 + 所在行号（1 基，错误消息用）。
 #[derive(Debug, Clone, PartialEq)]
@@ -178,6 +203,9 @@ impl Loader<'_> {
             message: format!("{}: {e}", file_name_of(ap)),
         })?;
         let rel = rel_to_root(&self.root, ap);
+        let source = contract_source(&self.root, &rel, source).map_err(|e| LoadError {
+            message: format!("{rel}: {e}"),
+        })?;
         let imports = (self.imports_of)(&rel, &source);
         let order = self.infos.len();
         let paths: Vec<String> = imports.iter().map(|i| i.path.clone()).collect();

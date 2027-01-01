@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from dataclasses import dataclass, field
 
 from ..errors import LangError, ParseError
@@ -78,6 +79,15 @@ class _Loader:
         except OSError as e:
             raise LangError(str(e)) from None
         try:
+            home = os.getenv("LANG_GO_NATIVE_HOME", "")
+            if os.path.isabs(home) and ("requires" in src or "ensures" in src):
+                result = subprocess.run(
+                    ["node", os.path.join(home, "driver.mjs"), "python", "frontend", os.path.relpath(ap, self.root)],
+                    cwd=self.root, input=src, capture_output=True, encoding="utf-8", timeout=130,
+                )
+                if result.returncode:
+                    raise LangError(result.stderr.strip())
+                src = result.stdout
             stmts = parse(src)
         except ParseError as e:
             raise LangError(f"{os.path.basename(ap)}: {e}") from None

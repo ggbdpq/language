@@ -86,7 +86,7 @@ async function main(): Promise<number> {
   }
   switch (args[0]) {
     case "run":
-      return runFile();
+      return checkOrRun(true);
     case "test":
       return runTests();
     case "fmt":
@@ -94,7 +94,7 @@ async function main(): Promise<number> {
     case "check": {
       const rest = args.slice(1);
       if (hasFlag(rest, "--json")) return runCheckJSON();
-      return runCheck();
+      return checkOrRun(false);
     }
     case "inspect":
       return runInspect(args.slice(1));
@@ -138,18 +138,6 @@ function loadOr2(): { stmts: Stmt[] } | number {
     return { stmts: loadProgram(".", false).stmts };
   } catch (e) {
     process.stderr.write("装载失败: " + String(e) + "\n");
-    return 1;
-  }
-}
-
-function runFile(): number {
-  const r = loadOr2();
-  if (typeof r === "number") return r;
-  try {
-    new Interp({ write: (s) => process.stdout.write(s) }).run(r.stmts);
-    return 0;
-  } catch (e) {
-    process.stderr.write("错误: " + String(e) + "\n");
     return 1;
   }
 }
@@ -218,7 +206,7 @@ function runFmt(): number {
   return 0;
 }
 
-function runCheck(): number {
+function checkOrRun(execute: boolean): number {
   const r = loadOr2();
   if (typeof r === "number") return r;
   const diags = checkStmts(r.stmts);
@@ -227,8 +215,17 @@ function runCheck(): number {
     process.stderr.write(formatDiags(diags) + "\n");
     return 1;
   }
-  process.stdout.write("检查通过\n");
-  return 0;
+  if (!execute) {
+    process.stdout.write("检查通过\n");
+    return 0;
+  }
+  try {
+    new Interp({ write: (s) => process.stdout.write(s) }).run(r.stmts);
+    return 0;
+  } catch (e) {
+    process.stderr.write("错误: " + String(e) + "\n");
+    return 1;
+  }
 }
 
 function runCheckJSON(): number {

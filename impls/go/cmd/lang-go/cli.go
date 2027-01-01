@@ -143,7 +143,7 @@ func cliMain() int {
 
 	switch args[0] {
 	case "run":
-		return runFile(entryFile)
+		return checkOrRun(true)
 	case "test":
 		return runTests()
 	case "fmt":
@@ -154,7 +154,7 @@ func cliMain() int {
 			return runCheckJSON()
 		}
 
-		return runCheck()
+		return checkOrRun(false)
 	case "inspect":
 		return runInspect(args[1:])
 	case "dump":
@@ -365,9 +365,9 @@ func runFmt() int {
 	return 0
 }
 
-// runCheck 语义检查（v0.3 起走独立前端：resolver + 类型检查器，
+// checkOrRun 语义检查（v0.3 起走独立前端：resolver + 类型检查器，
 // 诊断带稳定码 E1xxx/E2xxx/E3xxx/E4xxx；不再依赖 →JS 转译器，decisions #49 被 #66 取代）.
-func runCheck() int {
+func checkOrRun(execute bool) int {
 	prog, _, err := load.Program(".", false)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "装载失败:", err)
@@ -382,7 +382,16 @@ func runCheck() int {
 		return 1
 	}
 
-	fmt.Println("检查通过")
+	if !execute {
+		fmt.Println("检查通过")
+		return 0
+	}
+
+	it := interp.New(os.Stdout)
+	if err := it.Run(prog); err != nil {
+		fmt.Fprintln(os.Stderr, "错误:", err)
+		return 1
+	}
 
 	return 0
 }
@@ -631,24 +640,6 @@ func runDump(args []string) int {
 	default:
 		printJSON(contract.ErrorEnvelope(kind, "未知子命令 "+sub))
 		return 2
-	}
-
-	return 0
-}
-
-func runFile(path string) int {
-	prog, _, err := load.Program(".", false)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "装载失败:", err)
-		return 1
-	}
-
-	_ = path // v0.1：入口固定为当前目录（目录即包）
-
-	it := interp.New(os.Stdout)
-	if err := it.Run(prog); err != nil {
-		fmt.Fprintln(os.Stderr, "错误:", err)
-		return 1
 	}
 
 	return 0

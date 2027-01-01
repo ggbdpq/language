@@ -87,10 +87,32 @@ function compile(dir) {
     return { ll: run(compiler, ['--lowered'], dir, source), boxed: true }
 }
 
-function build(dir, out) {
+function ready() {
     if (!existsSync(compiler) || readFileSync(join(install, 'stamp'), 'utf8') !== fingerprint) {
         throw Error('请先使用本套 CLI 执行 bootstrap')
     }
+}
+
+function frontend() {
+    const input = readFileSync(0)
+    // 仅原生语法分析器给出的字节区间可以被隐藏；证明失败时没有输出。
+    const code = input.toString().replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*/g, ' ')
+    if (/\b(?:requires|ensures)\b\s*(?:-|\w)/.test(code)) {
+        ready()
+        const files = readdirSync('.').filter(f => f.endsWith('.lang-go'))
+        if (files.length !== 1 || files[0] !== 'main.lang-go' || seed[0] !== 'main.lang-go')
+            throw Error('contracts require a standalone main.lang-go')
+        const ir = run(compiler, [], process.cwd(), input).toString()
+        for (const [, start, end] of ir.matchAll(/^; contract-range (\d+) (\d+)$/gm)) {
+            for (let i = Number(start); i < Number(end); i++)
+                if (input[i] !== 10 && input[i] !== 13) input[i] = 32
+        }
+    }
+    process.stdout.write(input)
+}
+
+function build(dir, out) {
+    ready()
     const { ll, boxed, typed } = compile(dir)
     if (mode === 'contracts') {
         console.log('contracts: ok')
@@ -113,13 +135,14 @@ function build(dir, out) {
 
 try {
     if (!['go', 'typescript', 'python', 'rust', 'csharp'].includes(host) ||
-        !['bootstrap', 'contracts', 'llvm', 'native'].includes(mode)) throw Error('invalid native invocation')
-    const out = mode === 'bootstrap' ? install : mode === 'contracts' ? undefined : resolve('out')
+        !['bootstrap', 'contracts', 'frontend', 'llvm', 'native'].includes(mode)) throw Error('invalid native invocation')
+    const out = mode === 'bootstrap' ? install : ['contracts', 'frontend'].includes(mode) ? undefined : resolve('out')
     if (out) {
         mkdirSync(out, { recursive: true })
         if (!lstatSync(out).isDirectory()) throw Error('expected output directory')
     }
-    if (mode === 'contracts') build(process.cwd())
+    if (mode === 'frontend') frontend()
+    else if (mode === 'contracts') build(process.cwd())
     else {
         const dir = mkdtempSync(join(out, '.native-'))
         try {

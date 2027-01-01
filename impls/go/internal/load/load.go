@@ -6,9 +6,13 @@ package load
 // 循环导入报错，菱形导入（多处导同一库）静默去重。
 
 import (
+	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"lang-go/internal/syntax"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -144,6 +148,37 @@ func (l *loader) loadFile(ap string) ([]syntax.Stmt, error) {
 	src, err := os.ReadFile(ap)
 	if err != nil {
 		return nil, err
+	}
+
+	home := os.Getenv("LANG_GO_NATIVE_HOME")
+	if filepath.IsAbs(home) && (bytes.Contains(src, []byte("requires")) || bytes.Contains(src, []byte("ensures"))) {
+		relative, err := filepath.Rel(l.root, ap)
+		if err != nil {
+			return nil, err
+		}
+
+		realHome, err := filepath.EvalSymlinks(home)
+		if err != nil {
+			return nil, err
+		}
+
+		driver, err := filepath.EvalSymlinks(filepath.Join(realHome, "driver.mjs"))
+		if err != nil || filepath.Dir(driver) != filepath.Clean(realHome) {
+			return nil, errors.New("driver.mjs 必须位于原生工具目录内")
+		}
+
+		cmd := exec.CommandContext(context.Background(), "node", "--", driver, "go", "frontend", relative) // #nosec G204 G702 -- validated absolute driver, no shell
+		cmd.Dir = l.root
+		cmd.Stdin = bytes.NewReader(src)
+
+		var diagnostic bytes.Buffer
+
+		cmd.Stderr = &diagnostic
+
+		src, err = cmd.Output()
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w: %s", filepath.Base(ap), err, diagnostic.String())
+		}
 	}
 
 	stmts, err := syntax.Parse(string(src))

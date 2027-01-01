@@ -50,7 +50,12 @@ def check_diagnostics(command, root, expect):
             raise RuntimeError((target, r.returncode, r.stdout, r.stderr, expected))
         if any((root / "out" / f).exists() for f in ("main.ll", "main" + EXE)):
             raise RuntimeError((target, "published output despite diagnostics"))
-    return tuple(got), "check=1 llvm=1 native=1"
+    # 解释器必须先静态检查，不能执行到错误分支之前就以成功退出。
+    for args in (["run"], ["verify", "--wasm", "--json"], ["build"], ["build", "js"], ["build", "wasm"]):
+        r = subprocess.run([*command, *args], cwd=root, capture_output=True, timeout=120)
+        if r.returncode != 1 or not (r.stdout + r.stderr).strip() or any(p.is_file() for p in (root / "out").rglob("*")):
+            raise RuntimeError((args, r.returncode, r.stdout, r.stderr))
+    return tuple(got), "check=1 run=1 verify=1 go=1 js=1 wasm=1 llvm=1 native=1"
 
 
 def check(host, source, case):

@@ -27,6 +27,9 @@ def typ(t):
         return ident(t.sym.name)
     if t.kind == TK.TYPE_ARG:
         return ident(t.name)
+    if t.kind == TK.CHAN:
+        require(t.elem.kind in (TK.INT, TK.UNKNOWN))
+        return "Channel"
     if t.kind == TK.SLICE:
         require(t.elem.kind not in (TK.SLICE, TK.BOOL))
         return f"Array<{typ(t.elem)}>"
@@ -81,6 +84,32 @@ static Word remainder(Word x,Word y) {
 """
 
 
+CHANNEL = r"""
+#include <deque>
+#include <functional>
+using Channel = std::shared_ptr<std::deque<Word>>;
+static std::deque<std::function<void()>> tasks;
+static bool step() {
+    if (tasks.empty()) return false;
+    auto task = std::move(tasks.front());
+    tasks.pop_front();
+    task();
+    return true;
+}
+static void send(const Channel& ch, Word n) {
+    if (ch->size() >= 1024) die("channel 缓冲已满（1024）");
+    ch->push_back(n);
+}
+static Outcome<Word> receive(const Channel& ch) {
+    while (ch->empty() && step()) {}
+    if (ch->empty()) return {1, 0, {"channel 空"}};
+    Word n = ch->front();
+    ch->pop_front();
+    return {0, n, {}};
+}
+"""
+
+
 class Emitter:
     def __init__(self, p):
         self.p = p
@@ -123,7 +152,12 @@ class Emitter:
     def source(self):
         require(self.p.main and not self.p.main.params and not self.p.globals)
         # 避免把小型动态脚本也交给 C++ 前端。
-        require(self.p.structs or self.p.enums or any(f.type_params for f in self.p.fns)
+        channels = any(x.typ and x.typ.kind == TK.CHAN for f in self.p.fns for x in f.params)
+        if channels:
+            self.lines.append(CHANNEL)
+        self.channels = channels
+        self.received = set()
+        require(channels or self.p.structs or self.p.enums or any(f.type_params for f in self.p.fns)
                 or any(x.typ and x.typ.kind == TK.SLICE for f in self.p.fns for x in f.params)
                 or any(isinstance(s, I.Let) and isinstance(s.init, I.SliceLit)
                        and s.local.typ.elem.kind in (TK.INT, TK.FLOAT)
@@ -161,7 +195,8 @@ class Emitter:
                 self.emit('die("missing return");')
             self.emit("}")
         self.emit('extern "C" void rt_init() {}')
-        self.emit('extern "C" Word lg_main() { ' + self.ids[self.p.main.sym] + '(); return 0; }')
+        drain = "while(step()) {}" if channels else ""
+        self.emit('extern "C" Word lg_main() { ' + self.ids[self.p.main.sym] + '(); ' + drain + ' return 0; }')
         return "\n".join(self.lines)
 
     def block(self, body):
@@ -188,6 +223,12 @@ class Emitter:
                 else:
                     value = self.expr(s.init)
                     self.emit(f"auto {name} = {value};")
+            elif isinstance(s, I.Spawn):
+                require(self.channels and s.fn in self.ids)
+                # 入队前求值；不捕获借用数组或循环变量的引用。
+                require(all(a.typ.kind in (TK.INT, TK.FLOAT, TK.STRING, TK.BOOL, TK.CHAN) for a in s.args))
+                args = ", ".join(self.expr(a) for a in s.args)
+                self.emit("tasks.emplace_back([=]() { " + self.ids[s.fn] + "(" + args + "); });")
             elif isinstance(s, I.Eval):
                 self.expr(s.x, True)
             elif isinstance(s, I.Assign):
@@ -340,8 +381,10 @@ class Emitter:
         if isinstance(x, I.Match):
             value = self.expr(x.scrut)
             result, done = self.fresh(), self.fresh()
-            require(x.typ.kind not in (TK.UNKNOWN, TK.UNIT, TK.SLICE))
-            self.emit(f"{typ(x.typ)} {result}{{}}; bool {done}=false;")
+            if not effect:
+                require(x.typ.kind not in (TK.UNKNOWN, TK.UNIT, TK.SLICE))
+                self.emit(f"{typ(x.typ)} {result}{{}};")
+            self.emit(f"bool {done}=false;")
             for arm in x.arms:
                 pat = arm.pat
                 cond, bindings = "true", []
@@ -359,8 +402,14 @@ class Emitter:
                     if isinstance(sub, I.WildPat):
                         continue
                     require(isinstance(sub, I.BindPat))
+                    if self.channels and isinstance(x.scrut, I.Call) and x.scrut.builtin == "recv" and field == "ok":
+                        self.received.add(sub.local)
                     self.emit(f"auto {self.name(sub.local)}={value}.{field};")
-                self.emit(f"{result}={self.expr(arm.body)}; {done}=true;")
+                if effect:
+                    self.expr(arm.body, True)
+                else:
+                    self.emit(f"{result}={self.expr(arm.body)};")
+                self.emit(f"{done}=true;")
                 self.emit("}")
             self.emit(f'if (!{done}) die("no matching arm");')
             return result
@@ -372,6 +421,17 @@ class Emitter:
             # 接收者先于显式参数求值，按值传给对应的静态方法。
             args = [self.expr(x.recv)] if x.recv else []
             args.extend(self.expr(a) for a in x.args)
+            if self.channels and x.builtin == "makeChan":
+                require(not args)
+                return self.save("std::make_shared<std::deque<Word>>()")
+            if self.channels and x.builtin == "send":
+                require(effect and len(args) == 2 and x.args[0].typ.kind == TK.CHAN
+                        and x.args[1].typ.kind == TK.INT)
+                self.emit(f"send({args[0]}, {args[1]});")
+                return ""
+            if self.channels and x.builtin == "recv":
+                require(len(args) == 1 and x.args[0].typ.kind == TK.CHAN)
+                return self.save(f"receive({args[0]})")
             if x.builtin == "err":
                 return self.save("Error{" + args[0] + "}")
             if x.builtin == "len":
@@ -384,7 +444,8 @@ class Emitter:
             if x.builtin in ("print", "println"):
                 require(effect)
                 for i, a in enumerate(x.args):
-                    require(a.typ.kind in (TK.INT, TK.FLOAT, TK.BOOL, TK.STRING, TK.TYPE_ARG, TK.OPTION))
+                    require(a.typ.kind in (TK.INT, TK.FLOAT, TK.BOOL, TK.STRING, TK.TYPE_ARG, TK.OPTION)
+                            or (isinstance(a, I.LocalGet) and a.local in self.received))
                     if i:
                         self.emit("std::putchar(' ');")
                     self.emit(f"display({args[i]});")

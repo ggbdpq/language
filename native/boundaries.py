@@ -29,10 +29,10 @@ println(jsonStringify(-0.0))
 ]
 
 
-def check(host, cli, case, body, expected, error):
+def check(host, cli, case, body, expected, error, prefix='', static=False):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)
-        (path / "main.lang-go").write_text("fn main() {\n" + body + "\n}\n", encoding="utf-8")
+        (path / "main.lang-go").write_text(prefix + "fn main() {\n" + body + "\n}\n", encoding="utf-8")
 
         def run(*cmd):
             return subprocess.run(cmd, cwd=path, capture_output=True, text=True, timeout=90)
@@ -48,6 +48,10 @@ def check(host, cli, case, body, expected, error):
             if not ok:
                 raise AssertionError((host, case, label, result.returncode, result.stdout, result.stderr[:500]))
 
+        if static:
+            built = run(*cli, "build", "llvm")
+            if built.returncode or "@lg_v_" in (path / "out/main.ll").read_text():
+                raise AssertionError((host, case, "expected unboxed LLVM", built.stderr))
         execute("AST", *cli, "run")
         for target, command in [
             ([], ["go", "run", "out/main.go"]),

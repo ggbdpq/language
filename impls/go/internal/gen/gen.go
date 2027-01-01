@@ -1043,13 +1043,13 @@ func (g *gen) emitMatchStmt(m *ir.Match) error {
 
 		g.w("if " + tmp + ".ok {")
 
-		if err := g.emitResultArmBlock(okArm, tmp, ".v", "any"); err != nil {
+		if err := g.emitResultArmBlock(okArm, tmp, ".v"); err != nil {
 			return err
 		}
 
 		g.w("} else {")
 
-		if err := g.emitResultArmBlock(errArm, tmp, ".e", "error"); err != nil {
+		if err := g.emitResultArmBlock(errArm, tmp, ".e"); err != nil {
 			return err
 		}
 
@@ -1059,7 +1059,7 @@ func (g *gen) emitMatchStmt(m *ir.Match) error {
 
 		g.w("if " + tmp + ".has {")
 
-		if err := g.emitResultArmBlock(someArm, tmp, ".v", "any"); err != nil {
+		if err := g.emitResultArmBlock(someArm, tmp, ".v"); err != nil {
 			return err
 		}
 
@@ -1153,14 +1153,13 @@ func splitAlgebraic(m *ir.Match, posName, negName string) (pos, neg *ir.Arm) {
 	return pos, neg
 }
 
-func (g *gen) emitResultArmBlock(arm *ir.Arm, tmp, field, bindType string) error {
+func (g *gen) emitResultArmBlock(arm *ir.Arm, tmp, field string) error {
 	g.indent++
 
 	if arm != nil {
 		if name := armBindName(arm); name != "_" {
-			g.w(name + " := " + tmp + field)
+			g.w(name + " := " + armValue(arm, tmp, field))
 			g.w("_ = " + name) // 臂体未用时消 Go unused
-			g.recordBind(arm, name, bindType)
 		}
 
 		if err := g.emitArmStmt(arm); err != nil {
@@ -1173,18 +1172,18 @@ func (g *gen) emitResultArmBlock(arm *ir.Arm, tmp, field, bindType string) error
 	return nil
 }
 
-// recordBind 臂绑定声明后的局部 Go 类型（Result/Option 解包 → any）.
-func (g *gen) recordBind(arm *ir.Arm, name, typ string) {
-	if p, ok := arm.Pat.(*ir.CtorPat); ok {
-		for _, sp := range p.Subs {
-			if bp, ok := sp.(*ir.BindPat); ok {
-				_ = bp
+// 通道的运行时载荷为 any，必须在解包边界恢复已检查的类型。
+func armValue(arm *ir.Arm, tmp, field string) string {
+	value := tmp + field
+	if field == ".v" {
+		if pat, ok := arm.Pat.(*ir.CtorPat); ok && len(pat.Subs) == 1 {
+			if bp, ok := pat.Subs[0].(*ir.BindPat); ok && bp.Typ != nil && !isAny(bp.Typ) {
+				return "langGoTo[" + goTypeOf(bp.Typ) + "](" + value + ")"
 			}
 		}
 	}
 
-	_ = name
-	_ = typ
+	return value
 }
 
 func armBindName(arm *ir.Arm) string {
@@ -1863,10 +1862,10 @@ func (g *gen) exprMatch(m *ir.Match) (string, error) {
 
 		g.w("if " + tmp + ".ok {")
 
-		emitErr = g.emitResultArmReturn(okArm, tmp, ".v", "any")
+		emitErr = g.emitResultArmReturn(okArm, tmp, ".v")
 		if emitErr == nil {
 			g.w("} else {")
-			emitErr = g.emitResultArmReturn(errArm, tmp, ".e", "error")
+			emitErr = g.emitResultArmReturn(errArm, tmp, ".e")
 		}
 
 		if emitErr == nil {
@@ -1877,10 +1876,10 @@ func (g *gen) exprMatch(m *ir.Match) (string, error) {
 
 		g.w("if " + tmp + ".has {")
 
-		emitErr = g.emitResultArmReturn(someArm, tmp, ".v", "any")
+		emitErr = g.emitResultArmReturn(someArm, tmp, ".v")
 		if emitErr == nil && noneArm != nil {
 			g.w("} else {")
-			emitErr = g.emitResultArmReturn(noneArm, tmp, ".e", "any")
+			emitErr = g.emitResultArmReturn(noneArm, tmp, ".e")
 		}
 
 		if emitErr == nil {
@@ -1951,14 +1950,14 @@ func (g *gen) exprMatch(m *ir.Match) (string, error) {
 	return strings.TrimRight(out, "\n"), nil
 }
 
-func (g *gen) emitResultArmReturn(arm *ir.Arm, tmp, field, bindType string) error {
+func (g *gen) emitResultArmReturn(arm *ir.Arm, tmp, field string) error {
 	if arm == nil {
 		return nil
 	}
 
 	g.indent++
 	if name := armBindName(arm); name != "_" {
-		g.w(name + " := " + tmp + field)
+		g.w(name + " := " + armValue(arm, tmp, field))
 		g.w("_ = " + name) // 臂体未用时消 Go unused
 	}
 

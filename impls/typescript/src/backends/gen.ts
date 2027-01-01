@@ -808,7 +808,7 @@ class Gen {
     if (arm !== undefined) {
       const name = armBindName(arm);
       if (name !== "_") {
-        this.w(`${name} := ${tmp}${field}`);
+        this.w(`${name} := ${armValue(arm, tmp, field)}`);
         this.w(`_ = ${name}`); // 臂体未用时消 Go unused
       }
       this.emitArmStmt(arm);
@@ -1295,7 +1295,7 @@ class Gen {
     this.indent++;
     const name = armBindName(arm);
     if (name !== "_") {
-      this.w(`${name} := ${tmp}${field}`);
+      this.w(`${name} := ${armValue(arm, tmp, field)}`);
       this.w(`_ = ${name}`);
     }
     this.emitArmReturn(arm);
@@ -1416,6 +1416,15 @@ function splitAlgebraic(m: IrMatch, posName: string, negName: string): [IrArm | 
     }
   }
   return [pos, neg];
+}
+
+function armValue(arm: IrArm, tmp: string, field: string): string {
+  const value = tmp + field;
+  const bp = arm.pat.kind === "ctor_pat" ? arm.pat.subs[0] : undefined;
+  if (field === ".v" && bp?.kind === "bind_pat" && bp.typ && !isAnyT(bp.typ)) {
+    return `langGoTo[${goTypeOf(bp.typ)}](${value})`;
+  }
+  return value;
 }
 
 function armBindName(arm: IrArm): string {

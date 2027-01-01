@@ -108,7 +108,7 @@ def main() -> int:
             print(exc, file=sys.stderr)
             return 1
     if cmd == "run":
-        return run_file()
+        return check_or_run(execute=True)
     if cmd == "test":
         return run_tests()
     if cmd == "fmt":
@@ -116,7 +116,7 @@ def main() -> int:
     if cmd == "check":
         if _has_flag(args[1:], "--json"):
             return run_check_json()
-        return run_check()
+        return check_or_run(execute=False)
     if cmd == "inspect":
         return run_inspect(args[1:])
     if cmd == "dump":
@@ -153,21 +153,6 @@ def main() -> int:
 
 def _entry_path() -> str:
     return os.path.join(os.getcwd(), ENTRY_FILE)
-
-
-def run_file() -> int:
-    try:
-        prog = load_program(".", False)
-    except LangError as e:
-        print("装载失败:", e, file=sys.stderr)
-        return 1
-    buf = _StdoutBridge(sys.stdout)
-    try:
-        Interp(buf).run(prog.stmts)
-    except (LangRuntimeError, LangError) as e:
-        print("错误:", e, file=sys.stderr)
-        return 1
-    return 0
 
 
 class _StdoutBridge(io.TextIOBase):
@@ -237,7 +222,7 @@ def run_fmt() -> int:
     return 0
 
 
-def run_check() -> int:
+def check_or_run(*, execute: bool) -> int:
     try:
         prog = load_program(".", False)
     except LangError as e:
@@ -248,7 +233,15 @@ def run_check() -> int:
         print("检查未通过:", file=sys.stderr)
         print(format_diags(diags), file=sys.stderr)
         return 1
-    print("检查通过")
+    if not execute:
+        print("检查通过")
+        return 0
+    buf = _StdoutBridge(sys.stdout)
+    try:
+        Interp(buf).run(prog.stmts)
+    except (LangRuntimeError, LangError) as e:
+        print("错误:", e, file=sys.stderr)
+        return 1
     return 0
 
 

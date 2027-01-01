@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 
 namespace Lang.Loader;
@@ -186,6 +187,32 @@ public static class ModuleLoader
             try
             {
                 source = File.ReadAllText(ap, Encoding.UTF8);
+                string? home = Environment.GetEnvironmentVariable("LANG_GO_NATIVE_HOME");
+                if (home != null && Path.IsPathFullyQualified(home) &&
+                    (source.Contains("requires") || source.Contains("ensures")))
+                {
+                    var info = new ProcessStartInfo("node")
+                    {
+                        WorkingDirectory = _root,
+                        RedirectStandardInput = true,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        StandardInputEncoding = new UTF8Encoding(false),
+                        StandardOutputEncoding = Encoding.UTF8,
+                        ArgumentList = { Path.Combine(home, "driver.mjs"), "csharp", "frontend", RelToRoot(_root, ap) }
+                    };
+                    using var process = Process.Start(info) ?? throw new IOException("node");
+                    var output = process.StandardOutput.ReadToEndAsync();
+                    var error = process.StandardError.ReadToEndAsync();
+                    process.StandardInput.Write(source);
+                    process.StandardInput.Close();
+                    process.WaitForExit();
+                    if (process.ExitCode != 0)
+                    {
+                        throw new IOException(error.Result.Trim());
+                    }
+                    source = output.Result;
+                }
             }
             catch (Exception ex)
             {
