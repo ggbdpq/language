@@ -3,7 +3,7 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { delimiter, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve, sep } from 'node:path'
 
 const [host, mode, ...seed] = process.argv.slice(2)
 const home = import.meta.dirname
@@ -14,6 +14,7 @@ const values = join(home, 'values.cpp')
 const hash = data => createHash('sha256').update(data).digest('hex')
 const fingerprint = hash(Buffer.concat([core, ...[runtime, lower, join(home, 'typed.py'), values, import.meta.filename].map(f => readFileSync(f))]))
 const flags = ['-O3', '-Wno-override-module']
+const cppFlags = [...flags, '-std=c++17', '-fwrapv', '-ffp-contract=off', '-fdebug-compilation-dir=.']
 const install = join(home, 'out', host)
 const suffix = process.platform === 'win32' ? '.exe' : ''
 const compiler = join(install, 'compiler' + suffix)
@@ -47,6 +48,10 @@ function bootstrap(dir) {
     if (!zero.length || !zero.equals(one) || !one.equals(two)) throw Error('bootstrap IR mismatch')
     run('clang', ['-O3', '-c', runtime, '-o', 'runtime.o'], dir)
     run('clang++', ['-std=c++17', '-O2', '-c', values, '-o', 'values.o'], dir)
+    // 只预编译固定标准库头，不复用用户 IR 或对象。
+    const prefix = Buffer.from('#include <cstdio>\n#include <cstdlib>\n#include <cstring>\n#include <charconv>\n#include <vector>\n#include <memory>\n')
+    run('clang++', [...cppFlags, '-x', 'c++-header', '-', '-o', 'stdlib.pch'], dir, prefix)
+    renameSync(join(dir, 'stdlib.pch'), join(install, 'stdlib.pch'))
     writeFileSync(join(dir, 'stage2.ll'), two)
     writeFileSync(join(dir, 'stamp'), fingerprint)
     for (const file of ['stage0.ll', 'stage1.ll', 'stage2.ll', 'runtime.o', 'values.o']) renameSync(join(dir, file), join(install, file))
@@ -67,7 +72,7 @@ function compile(dir) {
         } catch (err) {
             if (!/^native line [0-9]+:/.test(err.message)) throw err
             // 静态证明失败是最终裁决，不能让不理解契约的前端重新解释。
-            if (/^native line [0-9]+: (?:requires|ensures) unproved:/.test(err.message)) throw err
+            if (/^native line [0-9]+: (?:(?:requires|ensures) unproved|effect not allowed):/.test(err.message)) throw err
             diagnostic = err.message
         }
     }
@@ -88,8 +93,15 @@ function compile(dir) {
 
 // 保留原生构建的两阶段优化；跳过 IR 优化会拖慢结构体循环。
 function typedIR(dir, source) {
-    return run('clang++', [...flags, '-std=c++17', '-fwrapv', '-ffp-contract=off', '-fdebug-compilation-dir=.',
-        '-S', '-emit-llvm', '-x', 'c++', '-', '-o', '-'], dir, source)
+    const header = join(install, 'stdlib.pch')
+    const opts = existsSync(header) ? ['-include-pch', header] : []
+    const emit = options => run('clang++', [...cppFlags, ...options, '-S', '-emit-llvm', '-x', 'c++', '-', '-o', '-'], dir, source)
+    try {
+        return emit(opts)
+    } catch (err) {
+        if (!opts.length || !/pch|precompiled header/i.test(err.message)) throw err
+        return emit([])
+    }
 }
 
 function ready() {
@@ -102,25 +114,48 @@ function frontend() {
     const input = readFileSync(0)
     // 仅原生语法分析器给出的字节区间可以被隐藏；证明失败时没有输出。
     const code = input.toString().replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*/g, ' ')
-    if (/\b(?:requires|ensures)\b\s*(?:-|\w)/.test(code)) {
+    if (/\b(?:requires|ensures|with)\b\s*(?:-|\w)/.test(code)) {
         ready()
-        // 同目录模块共享证明环境；只在证明副本中隐藏已解析的同级 import。
-        const files = readdirSync('.').filter(f => f.endsWith('.lang-go')).sort()
-        if (!files.includes(seed[0])) throw Error('contract outside root module')
-        const parts = []
-        let size = 0, offset = 0
-        for (const name of files) {
-            if (name === seed[0]) offset = size
-            const text = name === seed[0] ? input : readFileSync(name)
-            const part = text.toString().replace(/^[ \t]*import[ \t]+"\.\/([\w-]+)"[ \t]*(?=\r?$)/gm,
-                (line, target) => {
-                    if (!files.includes(target + '.lang-go') || existsSync(target))
-                        throw Error('contract import must resolve to a sibling file')
-                    return ' '.repeat(line.length)
-                })
-            parts.push(part)
-            size += text.length + 1
+        // 只遍历实际导入的目录。文件身份按模块根相对路径去重，不跟随符号链接。
+        const active = new Set(), seen = new Set(), parts = []
+        const current = seed[0].split(sep).join('/')
+        let size = 0, offset
+        function visit(name) {
+            if (active.has(name)) throw Error('contract import cycle: ' + name)
+            if (seen.has(name)) return
+            const stat = lstatSync(name)
+            if (stat.isSymbolicLink()) throw Error('contract import symlink: ' + name)
+            active.add(name)
+            if (stat.isDirectory()) {
+                for (const file of readdirSync(name).sort()) {
+                    if (file.endsWith('.lang-go') && !file.endsWith('_test.lang-go'))
+                        visit(join(name, file).split(sep).join('/'))
+                }
+            } else {
+                if (!stat.isFile()) throw Error('expected contract source file')
+                const text = name === current ? input : readFileSync(name)
+                const part = text.toString().replace(/^[ \t]*import[ \t]+"\.\/([\w/-]+)"[ \t]*(?=\r?$)/gm,
+                    (line, target) => {
+                        let path = dirname(name)
+                        for (const segment of target.split('/')) {
+                            if (!segment) throw Error('empty import component')
+                            path = join(path, segment)
+                            if (existsSync(path) && lstatSync(path).isSymbolicLink())
+                                throw Error('contract import symlink')
+                        }
+                        if (!existsSync(path) || !lstatSync(path).isDirectory()) path += '.lang-go'
+                        visit(path.split(sep).join('/'))
+                        return ' '.repeat(line.length)
+                    })
+                if (name === current) offset = size
+                parts.push(part)
+                size += text.length + 1
+            }
+            active.delete(name)
+            seen.add(name)
         }
+        visit('.')
+        if (offset === undefined) throw Error('contract outside root module')
         const ir = run(compiler, [], process.cwd(), Buffer.from(parts.join('\n'))).toString()
         for (const [, start, end] of ir.matchAll(/^; contract-range (\d+) (\d+)$/gm)) {
             for (let i = Math.max(0, Number(start) - offset); i < Math.min(input.length, Number(end) - offset); i++)

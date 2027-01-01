@@ -80,7 +80,7 @@ class _Loader:
             raise LangError(str(e)) from None
         try:
             home = os.getenv("LANG_GO_NATIVE_HOME", "")
-            if os.path.isabs(home) and ("requires" in src or "ensures" in src):
+            if os.path.isabs(home) and ("requires" in src or "ensures" in src or "with" in src):
                 result = subprocess.run(
                     ["node", os.path.join(home, "driver.mjs"), os.getenv("LANG_GO_PROOF_HOST", "python"),
                      "frontend", os.path.relpath(ap, self.root)],

@@ -189,7 +189,7 @@ public static class ModuleLoader
                 source = File.ReadAllText(ap, Encoding.UTF8);
                 string? home = Environment.GetEnvironmentVariable("LANG_GO_NATIVE_HOME");
                 if (home != null && Path.IsPathFullyQualified(home) &&
-                    (source.Contains("requires") || source.Contains("ensures")))
+                    (source.Contains("requires") || source.Contains("ensures") || source.Contains("with")))
                 {
                     var info = new ProcessStartInfo("node")
                     {

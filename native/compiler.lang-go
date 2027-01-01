@@ -43,6 +43,39 @@ var edgesA: [string] = []
 var edgesB: [string] = []
 var edgesOp: [string] = []
 var edgeCount = 0
+var allowed: [int] = []
+var effects: [int] = []
+var callers: [int] = []
+var callees: [int] = []
+var audit = false
+
+// 位 1: 输出，位 2: 可变全局及数组写入。递归调用按不动点传播。
+fn effect(bit: int) {
+    if audit { effects[current] = effects[current] | bit }
+}
+fn auditCalls() {
+    if !audit { return }
+    var changed = true
+    while changed {
+        changed = false
+        var i = 0
+        while i < len(callers) {
+            let f = callers[i]
+            let next = effects[f] | effects[callees[i]]
+            if next != effects[f] {
+                effects[f] = next
+                changed = true
+            }
+            i += 1
+        }
+    }
+    var f = 0
+    while f < len(funcs) {
+        pos = bodies[f]
+        ensure((effects[f] & allowed[f]) == effects[f], "effect not allowed: " + funcs[f])
+        f += 1
+    }
+}
 
 fn ensure(ok: bool, msg: string) {
     if !ok {
@@ -249,6 +282,7 @@ fn declareVar(s: string, t: string, mut: bool, v: int) {
 }
 fn loadVar(idx: int): int {
     ensure(idx >= 0, "unknown variable")
+    if idx < globalCount && writable[idx] { effect(2) }
     let v = value(kinds[idx], readSlot(mem[idx]))
     if idx >= globalCount || !writable[idx] { key[v] = keys[idx] }
     return v
@@ -297,6 +331,24 @@ fn signature(internal: bool) {
     var t = "unit"
     if eat(":") { t = parseType() }
     push(returns, t)
+    push(allowed, 3)
+    push(effects, 0)
+    if at() == "with" {
+        audit = true
+        let begin = offsets[pos]
+        need("with")
+        allowed[f] = 0
+        if !eat("pure") {
+            while true {
+                if eat("IO") { allowed[f] = allowed[f] | 1 } else {
+                    need("STATE")
+                    allowed[f] = allowed[f] | 2
+                }
+                if !eat(",") { break }
+            }
+        }
+        push(moduleIR, "; contract-range " + str(begin) + " " + str(offsets[pos]))
+    }
     // Only the trusted Core IR adapter may declare value-runtime primitives.
     if internal {
         var types = ""
@@ -421,18 +473,28 @@ fn ordered(a: string, b: string, strict: bool): bool {
     }
     return false
 }
-fn proves(a: string, op: string, b: string): bool {
-    if op == "==" { return ordered(a, b, false) && ordered(b, a, false) }
-    if op == "!=" {
-        var j = 0
-        while j < edgeCount {
-            if edgesOp[j] == "!=" && ((edgesA[j] == a && edgesB[j] == b) || (edgesA[j] == b && edgesB[j] == a)) { return true }
-            j = j + 1
+fn distinct(a: string, b: string): bool {
+    var j = 0
+    while j < edgeCount {
+        if edgesOp[j] == "!=" {
+            let x = edgesA[j]
+            let y = edgesB[j]
+            if (sameValue(a,x) && sameValue(b,y)) || (sameValue(a,y) && sameValue(b,x)) { return true }
         }
-        return ordered(a, b, true) || ordered(b, a, true)
+        j += 1
     }
-    if op == "<" || op == "<=" { return ordered(a, b, op == "<") }
-    return ordered(b, a, op == ">")
+    return false
+}
+fn sameValue(a: string, b: string): bool {
+    return ordered(a, b, false) && ordered(b, a, false)
+}
+fn proves(a: string, op: string, b: string): bool {
+    if op == "==" { return sameValue(a,b) }
+    if op == "!=" { return ordered(a,b,true) || ordered(b,a,true) || distinct(a,b) }
+    if op == "<=" { return ordered(a,b,false) }
+    if op == ">=" { return ordered(b,a,false) }
+    if op == "<" { return ordered(a,b,true) || (ordered(a,b,false) && distinct(a,b)) }
+    return ordered(b,a,true) || (ordered(b,a,false) && distinct(a,b))
 }
 fn substitute(f: int, s: string, actual: [string], res: string): string {
     if s == "result" { return res }
@@ -559,6 +621,7 @@ fn element(t: string): string {
 fn builtin(s: string, args: [int]): int {
     let n = len(args)
     if s == "println" || s == "print" {
+        effect(1)
         var i = 0
         while i < n {
             let v = args[i]
@@ -576,6 +639,7 @@ fn builtin(s: string, args: [int]): int {
     let x = ir[a]
     let t = tag[a]
     if s == "push" {
+        effect(2)
         ensure(n == 2, "push arity")
         typed(args[1], element(t))
         assume("0", "<", "size" + key[a])
@@ -621,6 +685,10 @@ fn invoke(s: string, args: [int], paren: bool): int {
     let f = findFn(s)
     ensure(lookup(s) < 0, "not callable " + s)
     if f < 0 { return builtin(s, args) }
+    if audit {
+        push(callers, current)
+        push(callees, f)
+    }
     ensure(counts[f] == len(args), "arity " + s)
     let actual: [string] = []
     var list = ""
@@ -896,9 +964,11 @@ fn stmt(): bool {
         need("=")
         let rhs = expr(1)
         typed(rhs, element(kinds[idx]))
+        effect(2)
         put("call void @rt_set(i64 " + ir[a] + ", i64 " + ir[index] + ", i64 " + ir[rhs] + ")")
         return false
     }
+    if idx < globalCount { effect(2) }
     ensure(writable[idx], "immutable " + s)
     let op = nextToken()
     var v = 0
@@ -1090,6 +1160,7 @@ fn translate(src: [string], lowered: bool) {
         if bodies[f] >= 0 { lower(f, !lowered) }
         f = f + 1
     }
+    auditCalls()
     var i = 0
     while i < len(moduleIR) {
         println(moduleIR[i])

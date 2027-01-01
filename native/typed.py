@@ -121,6 +121,8 @@ static Outcome<Word> receive(const Channel& ch) {
 def pure_int(x):
     if not x.typ or x.typ.kind != TK.INT:
         return False
+    if isinstance(x, I.Field):
+        return isinstance(x.obj, I.LocalGet) and x.obj.typ.kind == TK.STRUCT
     if isinstance(x, (I.Const, I.LocalGet)):
         return True
     return (isinstance(x, I.Binary) and x.op in ("+", "-", "*", "&", "|", "^")
@@ -133,19 +135,38 @@ def local_work(s):
     if isinstance(s, I.Assign):
         return (isinstance(s.target, I.LocalGet) and s.op in ("=", "+=", "-=", "*=")
                 and pure_int(s.target) and pure_int(s.val))
-    return (isinstance(s, I.ForIn) and isinstance(s.iter, I.Range)
-            and pure_int(s.iter.lo) and pure_int(s.iter.hi) and all(map(local_work, s.body)))
+    if not isinstance(s, I.ForIn) or not all(map(local_work, s.body)):
+        return False
+    if isinstance(s.iter, I.Range):
+        return pure_int(s.iter.lo) and pure_int(s.iter.hi)
+    return isinstance(s.iter, I.LocalGet) and int_array(s.iter.typ)
+
+
+def int_array(t):
+    return t.kind == TK.SLICE and t.elem.kind == TK.INT
+
+
+def channel_pos(f):
+    return next(i for i, a in enumerate(f.params) if a.typ.kind == TK.CHAN)
+
+
+def spawns(s):
+    if isinstance(s, I.If):
+        return any(map(spawns, s.then)) or any(map(spawns, s.els))
+    return isinstance(s, I.Spawn) or (isinstance(s, (I.While, I.ForIn)) and any(map(spawns, s.body)))
 
 
 def parallel_worker(f):
-    if (not f.body or f.recv or f.type_params or not f.params
-            or any(p.typ.kind != TK.INT for p in f.params[:-1])
-            or f.params[-1].typ.kind != TK.CHAN or f.params[-1].typ.elem.kind != TK.INT
+    if not f.body or f.recv or f.type_params or sum(a.typ.kind == TK.CHAN for a in f.params) != 1:
+        return False
+    ch = f.params[channel_pos(f)]
+    if (ch.typ.elem.kind != TK.INT
+            or any(a is not ch and a.typ.kind not in (TK.INT, TK.STRUCT) and not int_array(a.typ) for a in f.params)
             or not isinstance(f.body[-1], I.Eval)):
         return False
     x = f.body[-1].x
     return (isinstance(x, I.Call) and x.builtin == "send" and len(x.args) == 2
-            and isinstance(x.args[0], I.LocalGet) and x.args[0].local is f.params[-1]
+            and isinstance(x.args[0], I.LocalGet) and x.args[0].local is ch
             and pure_int(x.args[1]) and all(map(local_work, f.body[:-1])))
 
 
@@ -228,6 +249,8 @@ class Emitter:
         if channels:
             self.lines.append(CHANNEL)
         self.workers = {f.sym: f for f in self.p.fns if channels and parallel_worker(f)}
+        arrays = any(int_array(a.typ) for f in self.workers.values() for a in f.params)
+        self.mutable = not arrays
         if self.workers:
             self.lines.append(PARALLEL)
         if channels:
@@ -266,7 +289,7 @@ class Emitter:
             self.emit(self.signature(f) + ";")
         for sym, f in self.workers.items():
             self.fn = f
-            args = ", ".join("Word " + self.name(a) for a in f.params[:-1])
+            args = ", ".join(typ(a.typ) + " " + self.name(a) for a in f.params if a.typ.kind != TK.CHAN)
             self.emit(f"static Word compute_{self.ids[sym]}({args}) {{")
             self.block(f.body[:-1])
             self.emit("return " + self.expr(f.body[-1].x.args[1]) + "; }")
@@ -274,8 +297,15 @@ class Emitter:
             self.fn = f
             self.emit(self.signature(f) + "{")
             if f.sym in self.workers:
-                args = ", ".join(self.name(a) for a in f.params[:-1])
-                self.emit(f"send({self.name(f.params[-1])}, compute_{self.ids[f.sym]}({args}));")
+                args = ", ".join(self.name(a) for a in f.params if a.typ.kind != TK.CHAN)
+                self.emit(f"send({self.name(f.params[channel_pos(f)])}, compute_{self.ids[f.sym]}({args}));")
+            elif arrays and f is self.p.main:
+                # 仅允许入队前初始化，潜在共享写入沿用串行路径。
+                self.mutable = True
+                for stmt in f.body:
+                    self.mutable = self.mutable and not spawns(stmt)
+                    self.block([stmt])
+                self.mutable = False
             else:
                 self.block(f.body)
             if typ(f.ret) != "void":
@@ -312,16 +342,22 @@ class Emitter:
             elif isinstance(s, I.Spawn):
                 require(self.channels and s.fn in self.ids)
                 # 入队前求值；不捕获借用数组或循环变量的引用。
-                require(all(a.typ.kind in (TK.INT, TK.FLOAT, TK.STRING, TK.BOOL, TK.CHAN) for a in s.args))
+                require(s.fn in self.workers or all(a.typ.kind in (TK.INT, TK.FLOAT, TK.STRING, TK.BOOL, TK.CHAN) for a in s.args))
                 values = [self.expr(a) for a in s.args]
                 if s.fn in self.workers:
-                    args = ", ".join(values[:-1])
-                    self.emit(f"schedule({values[-1]}, [=]() {{ return compute_{self.ids[s.fn]}({args}); }});")
+                    for i, a in enumerate(s.args):
+                        if int_array(a.typ):
+                            owner = self.save(f"std::make_shared<std::vector<Word>>(*{values[i]})")
+                            values[i] = owner + ".get()"
+                    ch = values.pop(channel_pos(self.workers[s.fn]))
+                    args = ", ".join(values)
+                    self.emit(f"schedule({ch}, [=]() {{ return compute_{self.ids[s.fn]}({args}); }});")
                 else:
                     self.emit("tasks.emplace_back([=]() { " + self.ids[s.fn] + "(" + ", ".join(values) + "); });")
             elif isinstance(s, I.Eval):
                 self.expr(s.x, True)
             elif isinstance(s, I.Assign):
+                require(self.mutable or not isinstance(s.target, I.Index))
                 require(s.op in ("=", "+=", "-=", "*=", "/="))
                 require(not isinstance(s.target, I.LocalGet) or s.target.local.typ.kind != TK.SLICE)
                 lhs = self.place(s.target)
@@ -528,6 +564,7 @@ class Emitter:
                 require(x.args[0].typ.kind == TK.SLICE)
                 return self.save(f"Word({args[0]}->size())")
             if x.builtin == "push":
+                require(self.mutable)
                 require(effect)
                 self.emit(f"{args[0]}->push_back({args[1]});")
                 return ""

@@ -68,7 +68,7 @@ class Loader {
     let stmts: Stmt[];
     try {
       const home = process.env["LANG_GO_NATIVE_HOME"];
-      if (home && path.isAbsolute(home) && /requires|ensures/.test(src)) {
+      if (home && path.isAbsolute(home) && /requires|ensures|with/.test(src)) {
         const r = spawnSync(process.execPath, [path.join(home, "driver.mjs"), "typescript", "frontend", toRel(this.root, ap)],
           { cwd: this.root, input: src, encoding: "utf8", maxBuffer: 64 << 20 });
         if (r.error) throw r.error;

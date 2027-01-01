@@ -24,7 +24,9 @@ use std::process::{Command, Stdio};
 
 fn contract_source(root: &Path, rel: &str, source: String) -> std::io::Result<String> {
     let home = PathBuf::from(std::env::var_os("LANG_GO_NATIVE_HOME").unwrap_or_default());
-    if !home.is_absolute() || !(source.contains("requires") || source.contains("ensures")) {
+    if !home.is_absolute()
+        || !(source.contains("requires") || source.contains("ensures") || source.contains("with"))
+    {
         return Ok(source);
     }
     let mut child = Command::new("node")

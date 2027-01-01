@@ -151,7 +151,7 @@ func (l *loader) loadFile(ap string) ([]syntax.Stmt, error) {
 	}
 
 	home := os.Getenv("LANG_GO_NATIVE_HOME")
-	if filepath.IsAbs(home) && (bytes.Contains(src, []byte("requires")) || bytes.Contains(src, []byte("ensures"))) {
+	if filepath.IsAbs(home) && (bytes.Contains(src, []byte("requires")) || bytes.Contains(src, []byte("ensures")) || bytes.Contains(src, []byte("with"))) {
 		relative, err := filepath.Rel(l.root, ap)
 		if err != nil {
 			return nil, err

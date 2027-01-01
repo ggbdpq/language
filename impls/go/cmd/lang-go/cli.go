@@ -87,6 +87,15 @@ func runNative(mode string) int {
 		return 1
 	}
 
+	if handled, err := scalarBuild(realHome, mode); handled {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+
+		return 0
+	}
+
 	// 固定 Node 入口，-- 终止选项解析，mode 仅来自下方白名单，不启动 shell。
 	args := []string{"--", driver, "go", mode, self}
 	cmd := exec.CommandContext(context.Background(), "node", args...) // #nosec G204 G702 -- validated absolute driver, no shell, fixed operations

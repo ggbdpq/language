@@ -193,6 +193,7 @@ jobs:
           python native/boundaries.py
           python native/test_frontend.py
           python native/test_parallel.py
+          python native/test_next.py
       - name: Check Wasm cart, runnable cases and five-way verification
         run: |
           python -m pip install wasmtime==51.0.0
