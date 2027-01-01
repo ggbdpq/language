@@ -6,7 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from check import COMMANDS, HERE, IMPL, NODE, ROOT, cases, run
+from check import COMMANDS, HERE, NODE, ROOT, cases, run
 
 PROGRAM = """struct P { x: int }
 fn main() {
@@ -101,9 +101,6 @@ def verify(name, path, *, wasm=True, runner=None, failure=None):
 
 
 def main():
-    os.environ["PYTHONPATH"] = (
-        str(IMPL / "python/src") + os.pathsep + os.getenv("PYTHONPATH", "")
-    )
     hello = ROOT / "conformance/syntax/hello-world"
     suite = [path for path, _ in cases()] if "--all" in sys.argv else [hello]
     with tempfile.TemporaryDirectory() as directory:

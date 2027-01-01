@@ -17,7 +17,8 @@ ROOT = HERE.parents[1]
 NODE = os.getenv("NODE", "node")
 RUNTIME = Path(os.getenv("LANG_WASM_RUNTIME", HERE / "lang_rt.wasm"))
 IMPL = ROOT / "impls"
-sys.path.insert(0, str(IMPL / "python/src"))
+PYTHON_SRC = str(IMPL / "python/src")
+sys.path.insert(0, PYTHON_SRC)
 from lang_py.conformance.manifest import parse_manifest
 from lang_py.contract.rules import rule_of
 
@@ -27,6 +28,7 @@ COMMANDS = {
     "python": [
         sys.executable,
         "-c",
+        f"import sys; sys.path.insert(0, {PYTHON_SRC!r}); "
         "from lang_py.cli.main import main; raise SystemExit(main())",
     ],
     "rust": [
@@ -240,9 +242,6 @@ def check(name, suite, out):
 
 
 if __name__ == "__main__":
-    os.environ["PYTHONPATH"] = (
-        str(IMPL / "python/src") + os.pathsep + os.getenv("PYTHONPATH", "")
-    )
     suite = list(cases())
     negative = list(cases("check"))
     if len(suite) < 121 or len(negative) < 31:
