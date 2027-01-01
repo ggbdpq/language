@@ -273,6 +273,7 @@ fn contractTerm(f: int, after: bool): string {
     ensure(i >= 0 && paramKinds[first[f] + i] == "int", "expected integer parameter")
     return s
 }
+fn arrayType(t: string): bool { return t[0] == "[" }
 fn signature(internal: bool) {
     let f = len(funcs)
     let s = nameToken()
@@ -319,8 +320,17 @@ fn signature(internal: bool) {
             push(post, after)
             push(ca, contractTerm(f, after))
             ensure(relation(at()), "expected relation")
-            push(cops, nextToken())
-            push(cb, contractTerm(f, after))
+            let op = nextToken()
+            push(cops, op)
+            if at() == "len" && tok[pos + 1] == "(" {
+                ensure(!after && (op == "<" || op == "<="), "len requires an upper bound")
+                need("len")
+                need("(")
+                let arr = paramIndex(f, nameToken())
+                ensure(arr >= 0 && arrayType(paramKinds[first[f] + arr]), "expected array parameter")
+                need(")")
+                push(cb, "#" + str(arr))
+            } else { push(cb, contractTerm(f, after)) }
             if !eat(",") { break }
         }
         push(moduleIR, "; contract-range " + str(start) + " " + str(offsets[pos]))
@@ -426,6 +436,15 @@ fn proves(a: string, op: string, b: string): bool {
 }
 fn substitute(f: int, s: string, actual: [string], res: string): string {
     if s == "result" { return res }
+    if s[0] == "#" {
+        var idx = 0
+        var i = 1
+        while i < len(s) {
+            idx = idx * 10 + int(s[i])
+            i += 1
+        }
+        return "size" + actual[idx]
+    }
     if number(s) { return s }
     return actual[paramIndex(f, s)]
 }
@@ -516,7 +535,20 @@ fn binary(a: int, op: string, b: int): int {
     if op == "<<" || op == ">>" {
         ensure(number(key[b]) && int(key[b]) >= 0 && int(key[b]) < 64, "shift needs literal 0..63")
     }
-    return value(t, register(instruction(op) + " i64 " + x + ", " + y))
+    let result = value(t, register(instruction(op) + " i64 " + x + ", " + y))
+    // Only propagate order if every possible input stays inside signed i64.
+    if (op == "+" || op == "-") && number(key[b]) {
+        let step = int(key[b])
+        if step > 0 {
+            if op == "+" && proves(key[a], "<=", str(9223372036854775807 - step)) {
+                assume(key[a], "<", key[result])
+            }
+            if op == "-" && proves(key[a], ">=", str(-9223372036854775807 + step - 1)) {
+                assume(key[result], "<", key[a])
+            }
+        }
+    }
+    return result
 }
 fn element(t: string): string {
     if t == "[string]" { return "string" }
@@ -546,6 +578,7 @@ fn builtin(s: string, args: [int]): int {
     if s == "push" {
         ensure(n == 2, "push arity")
         typed(args[1], element(t))
+        assume("0", "<", "size" + key[a])
         put("call void @array_push(i64 " + x + ", i64 " + ir[args[1]] + ")")
         return value("unit", "0")
     }
@@ -560,7 +593,10 @@ fn builtin(s: string, args: [int]): int {
     if s == "len" {
         if t == "string" { return value("int", register("call i64 @rt_len(i64 " + x + ")")) }
         ensure(t[0] == "[", "expected array or string")
-        return value("int", register("call i64 @rt_size(i64 " + x + ")"))
+        let nval = value("int", register("call i64 @rt_size(i64 " + x + ")"))
+        // Arrays can grow. An old length remains a lower bound, never an equality.
+        assume(key[nval], "<=", "size" + key[a])
+        return nval
     }
     if s == "int" {
         typed(a, "string")
@@ -664,7 +700,11 @@ fn prefix(): int {
     need("]")
     let args = "(i64 " + ir[v] + ", i64 " + ir[idx] + ")"
     if tag[v] == "string" { return value("string", register("call i64 @rt_char_at" + args)) }
-    return value(element(tag[v]), register("call i64 @array_get" + args))
+    var get = "@array_get"
+    if proves(key[idx], ">=", "0") && proves(key[idx], "<", "size" + key[v]) {
+        get = "@array_proved"
+    }
+    return value(element(tag[v]), register("call i64 " + get + args))
 }
 fn expr(minPrec: int): int {
     var a = prefix()
@@ -949,15 +989,20 @@ fn arrayHelpers() {
     push(moduleIR, "%n = load i64, ptr %p")
     push(moduleIR, "%ok = icmp ult i64 %i, %n")
     push(moduleIR, "br i1 %ok, label %read, label %slow")
+    push(moduleIR, "slow:")
+    push(moduleIR, "call void @rt_bounds()")
+    push(moduleIR, "unreachable")
     push(moduleIR, "read:")
+    push(moduleIR, "%result = call i64 @array_proved(i64 %a, i64 %i)")
+    push(moduleIR, "ret i64 %result")
+    push(moduleIR, "}")
+    push(moduleIR, "define internal i64 @array_proved(i64 %a, i64 %i) alwaysinline {")
+    push(moduleIR, "%p = inttoptr i64 %a to ptr")
     push(moduleIR, "%slot = getelementptr i64, ptr %p, i64 2")
     push(moduleIR, "%data = load ptr, ptr %slot")
     push(moduleIR, "%addr = getelementptr i64, ptr %data, i64 %i")
     push(moduleIR, "%v = load i64, ptr %addr")
     push(moduleIR, "ret i64 %v")
-    push(moduleIR, "slow:")
-    push(moduleIR, "call void @rt_bounds()")
-    push(moduleIR, "unreachable")
     push(moduleIR, "}")
     push(moduleIR, "declare void @rt_bounds() cold noreturn")
     push(moduleIR, "define internal void @array_push(i64 %a, i64 %v) alwaysinline {")

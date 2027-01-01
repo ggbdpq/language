@@ -82,7 +82,8 @@ class _Loader:
             home = os.getenv("LANG_GO_NATIVE_HOME", "")
             if os.path.isabs(home) and ("requires" in src or "ensures" in src):
                 result = subprocess.run(
-                    ["node", os.path.join(home, "driver.mjs"), "python", "frontend", os.path.relpath(ap, self.root)],
+                    ["node", os.path.join(home, "driver.mjs"), os.getenv("LANG_GO_PROOF_HOST", "python"),
+                     "frontend", os.path.relpath(ap, self.root)],
                     cwd=self.root, input=src, capture_output=True, encoding="utf-8", timeout=130,
                 )
                 if result.returncode:

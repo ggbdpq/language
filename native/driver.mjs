@@ -2,8 +2,8 @@
 // 用户程序只作为原生前端的 stdin，绝不拼进 JS 或 shell。
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { delimiter, join, resolve } from 'node:path'
 
 const [host, mode, ...seed] = process.argv.slice(2)
 const home = import.meta.dirname
@@ -18,8 +18,8 @@ const install = join(home, 'out', host)
 const suffix = process.platform === 'win32' ? '.exe' : ''
 const compiler = join(install, 'compiler' + suffix)
 
-function run(exe, args, cwd, input) {
-    const r = spawnSync(exe, args, { cwd, input, maxBuffer: 64 << 20, timeout: 120000 })
+function run(exe, args, cwd, input, env = process.env) {
+    const r = spawnSync(exe, args, { cwd, input, env, maxBuffer: 64 << 20, timeout: 120000 })
     if (r.error) throw r.error
     if (r.status !== 0) throw Error(r.stderr.toString().trim() || r.stdout.toString().trim() ||
         exe + ' failed: ' + (r.signal ?? r.status))
@@ -73,18 +73,23 @@ function compile(dir) {
     }
     let source
     try {
-        source = run(process.env.LANG_GO_PYTHON || 'python3', ['-I', '-X', 'utf8', lower], process.cwd())
+        source = run(process.env.LANG_GO_PYTHON || 'python3', ['-I', '-X', 'utf8', lower], process.cwd(), undefined,
+            { ...process.env, LANG_GO_PROOF_HOST: host })
     } catch (err) {
         if (diagnostic) throw Error(diagnostic + '\n' + err.message)
         throw err
     }
     if (source.toString('ascii', 0, 8) === '// typed') {
-        // Clang 可能在优化后的 IR 保留 DIFile。不要把本次构建的随机临时目录写入产物。
-        const ll = run('clang++', [...flags, '-std=c++17', '-fwrapv', '-ffp-contract=off', '-fdebug-compilation-dir=.',
-            '-S', '-emit-llvm', '-x', 'c++', '-', '-o', '-'], dir, source)
-        return { ll, typed: true }
+        if (mode === 'native') return { cpp: source, typed: true }
+        return { ll: typedIR(dir, source), typed: true }
     }
     return { ll: run(compiler, ['--lowered'], dir, source), boxed: true }
+}
+
+// 保留原生构建的两阶段优化；跳过 IR 优化会拖慢结构体循环。
+function typedIR(dir, source) {
+    return run('clang++', [...flags, '-std=c++17', '-fwrapv', '-ffp-contract=off', '-fdebug-compilation-dir=.',
+        '-S', '-emit-llvm', '-x', 'c++', '-', '-o', '-'], dir, source)
 }
 
 function ready() {
@@ -99,35 +104,92 @@ function frontend() {
     const code = input.toString().replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*/g, ' ')
     if (/\b(?:requires|ensures)\b\s*(?:-|\w)/.test(code)) {
         ready()
-        const files = readdirSync('.').filter(f => f.endsWith('.lang-go'))
-        if (files.length !== 1 || files[0] !== 'main.lang-go' || seed[0] !== 'main.lang-go')
-            throw Error('contracts require a standalone main.lang-go')
-        const ir = run(compiler, [], process.cwd(), input).toString()
+        // 同目录模块共享证明环境；只在证明副本中隐藏已解析的同级 import。
+        const files = readdirSync('.').filter(f => f.endsWith('.lang-go')).sort()
+        if (!files.includes(seed[0])) throw Error('contract outside root module')
+        const parts = []
+        let size = 0, offset = 0
+        for (const name of files) {
+            if (name === seed[0]) offset = size
+            const text = name === seed[0] ? input : readFileSync(name)
+            const part = text.toString().replace(/^[ \t]*import[ \t]+"\.\/([\w-]+)"[ \t]*(?=\r?$)/gm,
+                (line, target) => {
+                    if (!files.includes(target + '.lang-go') || existsSync(target))
+                        throw Error('contract import must resolve to a sibling file')
+                    return ' '.repeat(line.length)
+                })
+            parts.push(part)
+            size += text.length + 1
+        }
+        const ir = run(compiler, [], process.cwd(), Buffer.from(parts.join('\n'))).toString()
         for (const [, start, end] of ir.matchAll(/^; contract-range (\d+) (\d+)$/gm)) {
-            for (let i = Number(start); i < Number(end); i++)
+            for (let i = Math.max(0, Number(start) - offset); i < Math.min(input.length, Number(end) - offset); i++)
                 if (input[i] !== 10 && input[i] !== 13) input[i] = 32
         }
     }
     process.stdout.write(input)
 }
 
+// 仅缓存最后一次成功链接。每次仍完整执行前端、导入和证明；键来自本次
+// 生成的 IR/C++ 和真实链接输入，而非用户目录中的时间戳或可执行文件。
+function cachedLink(dir, tool, data, objects, cpp) {
+    const dest = join(dir, 'main' + suffix)
+    const cache = join(install, 'last-link')
+    let key
+    if (process.env.LANG_GO_NO_CACHE !== '1') {
+        const path = (process.env.PATH || '').split(delimiter)
+            .map(p => resolve(p, tool + suffix)).find(p => existsSync(p))
+        if (path) {
+            const stat = statSync(path)
+            const env = ['PATH', 'SDKROOT', 'DEVELOPER_DIR', 'MACOSX_DEPLOYMENT_TARGET',
+                'CPLUS_INCLUDE_PATH', 'CPATH', 'LIBRARY_PATH'].map(k => process.env[k])
+            key = hash(JSON.stringify([fingerprint, process.platform, process.arch, path, stat.size,
+                stat.mtimeMs, env, Boolean(cpp), hash(data), objects.map(f => hash(readFileSync(f)))]))
+            if (existsSync(cache)) {
+                const packet = readFileSync(cache)
+                const body = packet.subarray(128)
+                if (packet.subarray(0, 64).toString() === key &&
+                    packet.subarray(64, 128).toString() === hash(body)) {
+                    writeFileSync(dest, body, { mode: 0o755 })
+                    return dest
+                }
+            }
+        }
+    }
+    const file = join(dir, 'main.ll')
+    writeFileSync(file, cpp ? typedIR(dir, data) : data)
+    run(tool, [...flags, file, ...objects, '-o', dest], dir)
+    if (key) {
+        const temp = mkdtempSync(join(install, '.link-'))
+        try {
+            const body = readFileSync(dest)
+            const file = join(temp, 'entry')
+            writeFileSync(file, Buffer.concat([Buffer.from(key + hash(body)), body]))
+            renameSync(file, cache)
+        } finally {
+            rmSync(temp, { recursive: true, force: true })
+        }
+    }
+    return dest
+}
+
 function build(dir, out) {
     ready()
-    const { ll, boxed, typed } = compile(dir)
+    const { ll, cpp, boxed, typed } = compile(dir)
     if (mode === 'contracts') {
         console.log('contracts: ok')
         return
     }
     const file = join(dir, 'main.ll')
-    writeFileSync(file, ll)
     if (mode === 'native') {
-        if (!/^define (?:dso_local )?(?:noundef )?i64 @lg_main\(\)/m.test(ll.toString())) throw Error('native 需要 fn main()')
+        if (!cpp && !/^define (?:dso_local )?(?:noundef )?i64 @lg_main\(\)/m.test(ll.toString())) throw Error('native 需要 fn main()')
         const objects = [join(install, 'runtime.o')]
         if (boxed) objects.push(join(install, 'values.o'))
-        run(boxed || typed ? 'clang++' : 'clang', [...flags, file, ...objects, '-o', join(dir, 'main' + suffix)], dir)
-        renameSync(join(dir, 'main' + suffix), join(out, 'main' + suffix))
+        const exe = cachedLink(dir, boxed || typed ? 'clang++' : 'clang', cpp || ll, objects, cpp)
+        renameSync(exe, join(out, 'main' + suffix))
         console.log('out/main' + suffix)
     } else {
+        writeFileSync(file, ll)
         renameSync(file, join(out, 'main.ll'))
         console.log('out/main.ll')
     }

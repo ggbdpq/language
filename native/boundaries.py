@@ -29,9 +29,11 @@ println(jsonStringify(-0.0))
 ]
 
 
-def check(host, cli, case, body, expected, error, prefix='', static=False):
+def check(host, cli, case, body, expected, error, prefix='', static=False, module=None):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)
+        if module is not None:
+            (path / "math.lang-go").write_text(module, encoding="utf-8")
         (path / "main.lang-go").write_text(prefix + "fn main() {\n" + body + "\n}\n", encoding="utf-8")
 
         def run(*cmd):

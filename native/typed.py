@@ -89,16 +89,22 @@ CHANNEL = r"""
 #include <functional>
 using Channel = std::shared_ptr<std::deque<Word>>;
 static std::deque<std::function<void()>> tasks;
+static void send(const Channel& ch, Word n) {
+    if (ch->size() >= 1024) die("channel 缓冲已满（1024）");
+    ch->push_back(n);
+}
+"""
+
+RECEIVE = r"""
 static bool step() {
     if (tasks.empty()) return false;
+#ifdef LG_PARALLEL
+    startReady();
+#endif
     auto task = std::move(tasks.front());
     tasks.pop_front();
     task();
     return true;
-}
-static void send(const Channel& ch, Word n) {
-    if (ch->size() >= 1024) die("channel 缓冲已满（1024）");
-    ch->push_back(n);
 }
 static Outcome<Word> receive(const Channel& ch) {
     while (ch->empty() && step()) {}
@@ -106,6 +112,72 @@ static Outcome<Word> receive(const Channel& ch) {
     Word n = ch->front();
     ch->pop_front();
     return {0, n, {}};
+}
+"""
+
+
+# 只有局部整型计算、有限区间循环、最后一次发送可提前执行。
+# 不把读取通道、外部调用、可能抛错的运算或可逃逸引用移到线程上。
+def pure_int(x):
+    if not x.typ or x.typ.kind != TK.INT:
+        return False
+    if isinstance(x, (I.Const, I.LocalGet)):
+        return True
+    return (isinstance(x, I.Binary) and x.op in ("+", "-", "*", "&", "|", "^")
+            and pure_int(x.l) and pure_int(x.r))
+
+
+def local_work(s):
+    if isinstance(s, I.Let):
+        return pure_int(s.init)
+    if isinstance(s, I.Assign):
+        return (isinstance(s.target, I.LocalGet) and s.op in ("=", "+=", "-=", "*=")
+                and pure_int(s.target) and pure_int(s.val))
+    return (isinstance(s, I.ForIn) and isinstance(s.iter, I.Range)
+            and pure_int(s.iter.lo) and pure_int(s.iter.hi) and all(map(local_work, s.body)))
+
+
+def parallel_worker(f):
+    if (not f.body or f.recv or f.type_params or not f.params
+            or any(p.typ.kind != TK.INT for p in f.params[:-1])
+            or f.params[-1].typ.kind != TK.CHAN or f.params[-1].typ.elem.kind != TK.INT
+            or not isinstance(f.body[-1], I.Eval)):
+        return False
+    x = f.body[-1].x
+    return (isinstance(x, I.Call) and x.builtin == "send" and len(x.args) == 2
+            and isinstance(x.args[0], I.LocalGet) and x.args[0].local is f.params[-1]
+            and pure_int(x.args[1]) and all(map(local_work, f.body[:-1])))
+
+
+PARALLEL = r"""
+#include <algorithm>
+#include <future>
+#include <thread>
+// 线程只计算返回值。队列、溢出检查和可观察的发送都留在调度线程。
+#define LG_PARALLEL
+struct Compute {
+    Channel ch;
+    std::function<Word()> work;
+    std::shared_future<Word> result;
+    void operator()() { send(ch, result.valid() ? result.get() : work()); }
+};
+static void schedule(Channel ch, std::function<Word()> work) {
+    tasks.emplace_back(Compute{std::move(ch), std::move(work), {}});
+}
+static void startReady() {
+    static const unsigned limit = std::min(16u, std::thread::hardware_concurrency());
+    if (tasks.size() < 2 || limit < 2) return;
+    for (size_t i = 0; i < limit && i < tasks.size(); ++i) {
+        auto* task = tasks[i].target<Compute>();
+        if (!task) break;
+        if (task->result.valid()) continue;
+        try {
+            task->result = std::async(std::launch::async, task->work).share();
+        } catch (const std::system_error&) {
+            // 线程不可用时，尚未启动的工作仍可按序在调用线程完成。
+            break;
+        }
+    }
 }
 """
 
@@ -155,6 +227,11 @@ class Emitter:
         channels = any(x.typ and x.typ.kind == TK.CHAN for f in self.p.fns for x in f.params)
         if channels:
             self.lines.append(CHANNEL)
+        self.workers = {f.sym: f for f in self.p.fns if channels and parallel_worker(f)}
+        if self.workers:
+            self.lines.append(PARALLEL)
+        if channels:
+            self.lines.append(RECEIVE)
         self.channels = channels
         self.received = set()
         require(channels or self.p.structs or self.p.enums or any(f.type_params for f in self.p.fns)
@@ -187,16 +264,25 @@ class Emitter:
             self.emit("};")
         for f in self.p.fns:
             self.emit(self.signature(f) + ";")
+        for sym, f in self.workers.items():
+            self.fn = f
+            args = ", ".join("Word " + self.name(a) for a in f.params[:-1])
+            self.emit(f"static Word compute_{self.ids[sym]}({args}) {{")
+            self.block(f.body[:-1])
+            self.emit("return " + self.expr(f.body[-1].x.args[1]) + "; }")
         for f in self.p.fns:
             self.fn = f
             self.emit(self.signature(f) + "{")
-            self.block(f.body)
+            if f.sym in self.workers:
+                args = ", ".join(self.name(a) for a in f.params[:-1])
+                self.emit(f"send({self.name(f.params[-1])}, compute_{self.ids[f.sym]}({args}));")
+            else:
+                self.block(f.body)
             if typ(f.ret) != "void":
                 self.emit('die("missing return");')
             self.emit("}")
         self.emit('extern "C" void rt_init() {}')
-        drain = "while(step()) {}" if channels else ""
-        self.emit('extern "C" Word lg_main() { ' + self.ids[self.p.main.sym] + '(); ' + drain + ' return 0; }')
+        self.emit('extern "C" Word lg_main() { ' + self.ids[self.p.main.sym] + '(); return 0; }')
         return "\n".join(self.lines)
 
     def block(self, body):
@@ -227,8 +313,12 @@ class Emitter:
                 require(self.channels and s.fn in self.ids)
                 # 入队前求值；不捕获借用数组或循环变量的引用。
                 require(all(a.typ.kind in (TK.INT, TK.FLOAT, TK.STRING, TK.BOOL, TK.CHAN) for a in s.args))
-                args = ", ".join(self.expr(a) for a in s.args)
-                self.emit("tasks.emplace_back([=]() { " + self.ids[s.fn] + "(" + args + "); });")
+                values = [self.expr(a) for a in s.args]
+                if s.fn in self.workers:
+                    args = ", ".join(values[:-1])
+                    self.emit(f"schedule({values[-1]}, [=]() {{ return compute_{self.ids[s.fn]}({args}); }});")
+                else:
+                    self.emit("tasks.emplace_back([=]() { " + self.ids[s.fn] + "(" + ", ".join(values) + "); });")
             elif isinstance(s, I.Eval):
                 self.expr(s.x, True)
             elif isinstance(s, I.Assign):
