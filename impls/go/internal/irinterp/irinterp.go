@@ -263,7 +263,7 @@ func (m *Machine) exec(st ir.Stmt, f *frame) (step, error) {
 	case *ir.Continue:
 		return step{flow: flowContinue}, nil
 	case *ir.Spawn:
-		// TASK-SPAWN-002 同步确定子集：实参就地求值后，Task 在当前语句点同步执行完毕
+		// TASK-SPAWN-002 协作式 FIFO：实参就地求值后，Task 在当前语句点入队
 		args, err := m.evalArgs(x.Args, f)
 		if err != nil {
 			return step{}, err
@@ -274,9 +274,10 @@ func (m *Machine) exec(st ir.Stmt, f *frame) (step, error) {
 			return step{}, fmt.Errorf("go 的目标未注册: %s", x.Fn.Name)
 		}
 
-		if _, err := m.callFn(fn, nil, args); err != nil {
-			return step{}, err
-		}
+		m.host.Pending = append(m.host.Pending, func() error {
+			_, err := m.callFn(fn, nil, args)
+			return err
+		})
 
 		return step{}, nil
 	case *ir.FnDef:

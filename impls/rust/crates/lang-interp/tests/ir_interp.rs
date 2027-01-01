@@ -653,7 +653,7 @@ fn chan_send_recv_fifo_and_try_fail_block() {
     };
     // Try 解包 Ok 载荷（打印裸值）；Err 载荷 = 冻结字符串「channel 空」
     // （CHAN-RECV-003 与内建 recv 同一口径）
-    assert_eq!(run_prog(&prog), "7\n8\nchannel 空\n");
+    assert_eq!(run_prog(&prog), "7\n8\nerror{msg: \"channel 空\"}\n");
 }
 
 // ———— 全局与入口 ————

@@ -18,7 +18,7 @@ send(ch, 1024)
 for i in 1..1024 { recv(ch) }
 println(recv(ch))
 """, "Ok(0)\nOk(1024)\n", None),
-    ("full", FILL + 'send(ch, 1024)', None, "channel"),
+    ("full", FILL + 'send(ch, 1024)', None, "channel 缓冲已满（1024）"),
     ("json", """println(jsonStringify({"z": "<>&", "a": "plain"}))
 println(jsonStringify([-0.0, 0.0, 1.0, -2.5]))
 println(jsonStringify(-0.0))

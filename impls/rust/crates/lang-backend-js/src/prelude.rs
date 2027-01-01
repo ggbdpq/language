@@ -1,7 +1,7 @@
-//! →JS 产物内联运行时（ESM 无依赖；int=BigInt、同步确定子集、struct 标签对象）。
+//! →JS 产物内联运行时（ESM 无依赖；int=BigInt、协作式 FIFO、struct 标签对象）。
 //!
 //! 文本形状参照 `impls/typescript/src/backends/jsprelude.ts`，按本后端语义修正：
-//! - **无 async**：语言并发为同步确定子集（TASK-SPAWN-002：spawn 等价直接调用），
+//! - **无 async**：语言并发为协作式 FIFO（TASK-SPAWN-002：spawn 加入任务队列），
 //!   chan 为数组队列（CHAN-MAP-005），无 await 染色；
 //! - **映射键类型前缀**（`i:/s:/b:`）：参考实现 `String(k)` 使 int 1 与 string "1"
 //!   撞键；原始键以 `#o:` 前缀条目保留首插序（键串带 `#o:` 前缀者必为内部标记，
@@ -455,7 +455,7 @@ function langGoTryErrOf(v) {
   return e;
 }
 
-// ———— 引用装箱/闭包/chan/迭代（同步确定子集） ————
+// ———— 引用装箱/闭包/chan/迭代（协作式 FIFO） ————
 
 function langGoBox(v) { return { __langGoRef: true, V: langGoCopy(v) }; }
 function langGoDeref(v) { return v && v.__langGoRef ? langGoCopy(v.V) : v; }
@@ -474,8 +474,11 @@ function langGoSend(ch, v) {
   if (ch.items.length >= 1024) throw new Error("channel 缓冲已满（1024）");
   ch.items.push(langGoCopy(v));
 }
+const langGoPending = [];
+function langGoSpawn(fn, args) { langGoPending.push(() => fn(...args)); }
 function langGoRecv(ch) {
   if (!ch || !ch.__langGoChan) throw new Error("recv 需要通道，得到 " + langGoTypeName(ch));
+  while (!ch.items.length && langGoPending.length) langGoPending.shift()();
   if (ch.items.length === 0) return langGoEnumVal("Result", "Err", langGoErr("channel 空"));
   return langGoEnumVal("Result", "Ok", ch.items.shift());
 }

@@ -178,12 +178,12 @@ class Machine:
         elif isinstance(st, I.Continue):
             raise SignalContinue()
         elif isinstance(st, I.Spawn):
-            # TASK-SPAWN-002 同步确定子集：实参就地求值后同步执行完
+            # TASK-SPAWN-002 协作式 FIFO：实参就地求值后入队
             args = [copy_value(self.eval(a, f)) for a in st.args]
             fn = self.fns.get(st.fn.name) if st.fn is not None else None
             if fn is None:
                 raise LangRuntimeError(f"go 的目标未注册: {st.fn.name if st.fn else '?'}")
-            self.call_fn(fn, None, args)
+            self.host.pending.append(lambda: self.call_fn(fn, None, args))
         elif isinstance(st, I.FnDef):
             f.fns[st.fn.name] = st.fn
         else:

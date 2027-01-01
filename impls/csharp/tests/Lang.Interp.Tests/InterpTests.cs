@@ -434,7 +434,7 @@ public class InterpTests
                 println(recv(ch))
             }
             """,
-            "Err(\"channel 空\")\n");
+            "Err(error{msg: \"channel 空\"})\n");
     }
 
     // ———— 运行时错误分类（RUNTIME-FAIL-001） ————

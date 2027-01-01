@@ -8,7 +8,7 @@
 //!   switch(__pc)`：每块 = 一个 `case k: { ... }`，终接改写 `__pc` 后 `break`
 //!   （break 绑定 switch，即块间跳转）；`return`/`throw` 直接出函数。
 //! - **操作数栈**：符号串栈，同 →Go（无 Dup 指令可内联；Try/IterNext 物化 `const`）。
-//! - **同步确定子集**：spawn = 直接调用（实参逐个 `langGoCopy` 快照，TASK-SPAWN-002），
+//! - **协作式 FIFO**：spawn = 实参快照入队（实参逐个 `langGoCopy` 快照，TASK-SPAWN-002），
 //!   chan = 数组队列，无 async/await（CHAN-MAP-005）。
 //! - **确定性**：同 [`IrProgram`] 两次生成逐字节相等（测试锁定）；生成物不承诺
 //!   跨版本逐字节稳定（specs/versioning.md）。
@@ -376,11 +376,11 @@ impl<'a> JsGen<'a> {
                 }
             }
             Inst::Spawn { func, argc } => {
-                // 同步确定子集：spawn 等价直接调用，实参快照逐个拷贝（TASK-SPAWN-002）
+                // 协作式 FIFO：spawn 加入任务队列，实参快照逐个拷贝（TASK-SPAWN-002）
                 let args = self.pop_n(*argc as usize);
                 let name = fn_name(func.0 as usize, &self.prog.functions[func.0 as usize].name);
                 let copied: Vec<String> = args.iter().map(|a| format!("langGoCopy({a})")).collect();
-                self.w(&format!("{name}({});", copied.join(", ")));
+                self.w(&format!("langGoSpawn({name}, [{}]);", copied.join(", ")));
             }
             Inst::ClosureNew { func, captures } => {
                 let caps = self.pop_n(*captures as usize);

@@ -334,7 +334,7 @@ pub(crate) fn dispatch(
                 crate::chan::RecvOutcome::Value(v) => Ok(machine.ok_value(v)),
                 crate::chan::RecvOutcome::Empty => {
                     // CHAN-RECV-003：空且无并发 send 方 → Err("channel 空") 值
-                    Ok(machine.err_value(Value::str(crate::chan::CHAN_EMPTY_MSG)))
+                    Ok(machine.err_value(machine.error_value(crate::chan::CHAN_EMPTY_MSG.into())))
                 }
             }
         }

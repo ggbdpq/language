@@ -3,7 +3,7 @@
 - 值模型见 values.py；控制流信号经异常承载（SignalReturn/Break/Continue/PropagateErr），
   在函数/循环边界消化，绝不穿越 CLI。
 - 求值顺序严格左到右；赋值地址组件先于右值（EVAL-ASSIGN-003）。
-- go 语句为同步确定子集（TASK-SPAWN-002）。
+- go 语句为协作式 FIFO（TASK-SPAWN-002）。
 - REPL 场景 EvalChunk 环境持久；test 经 CallByName。
 """
 
@@ -90,6 +90,7 @@ class Interp:
 
     def __init__(self, out: IO) -> None:
         self.out = out
+        self.pending = []
         self.globals = Env(None)
         self.structs: dict[str, StructDef] = {}
         self.enums: dict[str, EnumDef] = {}
@@ -214,8 +215,10 @@ class Interp:
         elif isinstance(s, A.ImportStmt):
             raise self.errf(s.line, "import 由装载器在合并前展开（不应执行到这里）")
         elif isinstance(s, A.GoStmt):
-            # 单线程解释器：go 同步立即执行（语义子集，输出确定）
-            self.eval_call(s.call, env)
+            # 单线程解释器：go 入队等待空通道接收（语义子集，输出确定）
+            fn = self.eval(s.call.callee, env)
+            args = self.eval_args(s.call.args, env)
+            self.pending.append(lambda: self.call_closure(fn, args))
         else:
             raise self.errf(s.line, "未知语句")
 

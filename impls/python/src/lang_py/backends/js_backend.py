@@ -1,7 +1,7 @@
 """→JS 转译后端（genjs.go 语义等价）：Core IR → 自包含可执行 ES Module。
 
 目标平台映射：int=BigInt（64 位语义精确）、全函数 async（await-everything 吸收染色）、
-struct 值语义经 langGoCopy 三时机（绑定/传参/返回）。go 语句为同步立即执行
+struct 值语义经 langGoCopy 三时机（绑定/传参/返回）。go 语句为入队等待空通道接收
 （单线程确定子集）。prelude 见资源文件 js_prelude.mjs.txt。
 """
 
@@ -27,7 +27,7 @@ _BUILTINS = {
     "bytes": "langGoBytes", "char": "langGoChar",
     "jsonParse": "langGoJSONParse", "jsonStringify": "langGoJSONStringify",
     "isNone": "langGoIsNone", "makeChan": "langGoNewChan",
-    "send": "langGoChanSend", "recv": "langGoChanRecv",
+    "send": "langGoChanSend", "recv": "await langGoChanRecv",
 }
 
 
@@ -168,12 +168,12 @@ class JsGen:
         elif isinstance(s, I.Continue):
             self.w("continue")
         elif isinstance(s, I.Spawn):
-            # →JS 单线程：go 同步立即执行（顺序确定）
+            # →JS 单线程：go 入队等待空通道接收（顺序确定）
             fi = self.fns.get(s.fn.id) if s.fn is not None else None
             if fi is None:
                 raise self.err(f"内部错误：go 目标未注册 {s.fn.name if s.fn else '?'}")
             args = [f"langGoCopy({self.expr(a)})" for a in s.args]
-            self.w(f"await {self.fn_name(fi)}({', '.join(args)});")
+            self.w(f"langGoSpawn({self.fn_name(fi)}, [{', '.join(args)}]);")
         elif isinstance(s, I.FnDef):
             # 嵌套 fn：JS 提升，递归可用（独立缓冲渲染）
             fn = s.fn

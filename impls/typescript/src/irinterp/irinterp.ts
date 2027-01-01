@@ -215,13 +215,13 @@ export class Machine {
       case "continue":
         return { flow: "continue" };
       case "spawn": {
-        // TASK-SPAWN-002 同步确定子集：实参就地求值后同步执行完
+        // TASK-SPAWN-002 协作式 FIFO：实参就地求值后入队
         const args = this.evalArgs(st.args, f);
         const fn = st.fn !== undefined ? this.fns.get(st.fn.name) : undefined;
         if (fn === undefined) {
           throw new RtError(`go 的目标未注册: ${st.fn?.name ?? "?"}`);
         }
-        this.callFn(fn, undefined, args);
+        this.host.pending.push(() => this.callFn(fn, undefined, args));
         return NORMAL;
       }
       case "fn_def":

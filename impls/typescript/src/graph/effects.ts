@@ -2,8 +2,6 @@
 // 直接效果来自 IR 节点（内建调用/extern/spawn）。
 // 枚举固定顺序：PURE IO FS NET TIME RANDOM SPAWN CHANNEL FFI。
 // FS/TIME/RANDOM 为保留枚举——当前语言无生产者。
-// 注意：与 Go 参考实现一致——调用图 fixpoint 传播在参考实现中因符号表未接线
-// 而实际未生效（symToUnit 恒空），此处如实镜像「仅直接效果」的现状行为。
 
 import type { IrExpr, IrProg, IrStmt } from "../ir/model.js";
 
@@ -37,6 +35,7 @@ export interface GraphEffect {
 
 interface FnDirect {
   readonly self: Set<string>;
+  readonly callees: Set<number>;
 }
 
 /** 效果推导：每个顶层 fn/方法/嵌套 fn 各一条，按 SymbolID 排序 */
@@ -56,7 +55,12 @@ export function graphEffects(p: IrProg): GraphEffect[] {
   }
 
   const direct = new Map<IrFnU, FnDirect>();
-  for (const f of units) direct.set(f, { self: new Set() });
+  const byId = new Map<number, FnDirect>();
+  for (const f of units) {
+    const info: FnDirect = { self: new Set(), callees: new Set() };
+    direct.set(f, info);
+    if (f.sym) byId.set(f.sym.id, info);
+  }
 
   let cur: IrFnU;
   const addDirect = (name: string): void => {
@@ -71,6 +75,8 @@ export function graphEffects(p: IrProg): GraphEffect[] {
           direct.get(cur)!.self.add(EffNET);
         } else if (e.builtin !== undefined && e.builtin !== "") {
           addDirect(e.builtin);
+        } else if (e.fn) {
+          direct.get(cur)!.callees.add(e.fn.id);
         }
         if (e.recv !== undefined) visitExpr(e.recv);
         if (e.callee !== undefined) visitExpr(e.callee);
@@ -162,6 +168,7 @@ export function graphEffects(p: IrProg): GraphEffect[] {
           break;
         case "spawn":
           direct.get(cur)!.self.add(EffSPAWN);
+          if (s.fn) direct.get(cur)!.callees.add(s.fn.id);
           for (const a of s.args) visitExpr(a);
           break;
         case "fn_def":
@@ -181,6 +188,18 @@ export function graphEffects(p: IrProg): GraphEffect[] {
   // extern：直接效果 FFI
   for (const f of units) {
     if (f.extern) direct.get(f)!.self.add(EffFFI);
+  }
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const { self, callees } of direct.values()) {
+      const size = self.size;
+      for (const id of callees) {
+        for (const effect of byId.get(id)?.self ?? []) self.add(effect);
+      }
+      if (self.size !== size) changed = true;
+    }
   }
 
   // 输出（SymbolID 排序；预载/无名跳过；同一 fn 去重）

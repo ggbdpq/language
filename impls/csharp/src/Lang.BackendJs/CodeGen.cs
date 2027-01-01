@@ -17,7 +17,7 @@ public sealed record GenError(string Message);
 /// <item><b>基本块 → 状态机</b>：JS 无 goto，CFG 发射为 <c>let __pc</c> +
 /// <c>while(true) switch(__pc)</c>：每块 = 一个 <c>case k: { ... }</c>，终接改写
 /// <c>__pc</c> 后 <c>break</c>（break 绑定 switch，即块间跳转）。</item>
-/// <item><b>同步确定子集</b>：spawn = 直接调用（实参逐个 <c>langGoCopy</c> 快照，
+/// <item><b>协作式 FIFO</b>：spawn = 实参快照入队（实参逐个 <c>langGoCopy</c> 快照，
 /// TASK-SPAWN-002）；chan = 数组队列（CHAN-MAP-005）；映射键类型前缀防撞键
 /// （int 1 与 string "1" 不撞——lang-rs 修过的参考实现 bug 直接规避）。</item>
 /// <item><b>写链地址组件</b>发射 Ref 读形 <c>langGoFieldRef/langGoIndexRef</c>
@@ -562,12 +562,12 @@ public static class CodeGen
 
                 case Inst.Spawn sp:
                     {
-                        // 同步确定子集：spawn 等价直接调用，实参快照逐个拷贝（TASK-SPAWN-002）
+                        // 协作式 FIFO：spawn 加入任务队列，实参快照逐个拷贝（TASK-SPAWN-002）
                         var args = PopN(sp.Argc);
                         var target = _prog.Functions[(int)sp.Func.Value];
                         var name = FnName((int)sp.Func.Value, target.Name);
                         var copied = args.Select(a => $"langGoCopy({a})").ToList();
-                        W($"{name}({string.Join(", ", copied)});");
+                        W($"langGoSpawn({name}, [{string.Join(", ", copied)}]);");
                         break;
                     }
 

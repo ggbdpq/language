@@ -84,6 +84,8 @@ def register_stdlib(reg, structs: dict, enums: dict) -> None:
             raise LangRuntimeError(f"recv 需要 1 个参数（ch），得到 {len(args)} 个")
         if not isinstance(args[0], ChanVal):
             raise LangRuntimeError(f"recv 需要通道，得到 {type_name(args[0])}")
+        while not args[0].items and it.pending:
+            it.pending.pop(0)()
         if not args[0].items:
             return err_result(it, "channel 空")
         v = args[0].items.pop(0)

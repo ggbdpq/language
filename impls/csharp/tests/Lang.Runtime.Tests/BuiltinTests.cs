@@ -154,7 +154,9 @@ public class BuiltinTests
         var errEnum = Assert.IsType<Value.Enum>(errV);
         Assert.Equal(m.Defs.ResultDef(), errEnum.Def);
         Assert.Equal(1u, errEnum.Case);
-        Assert.Equal(new Value[] { T.S("channel 空") }, errEnum.Payloads);
+        var error = Assert.IsType<Value.Struct>(Assert.Single(errEnum.Payloads));
+        Assert.Equal(m.Defs.ErrorDef(), error.Val.Def);
+        Assert.Equal(new Value[] { T.S("channel 空") }, error.Val.Fields);
     }
 
     [Fact]

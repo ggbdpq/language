@@ -70,7 +70,7 @@ def derive_effects(p: I.Prog) -> list[EffectEntry]:
         walk_fns(f.body)
 
     direct: dict[int, _Unit] = {id(f): _Unit() for f in units}
-    sym_to_unit: dict[int, I.Fn] = {}  # 与参考一致：当前不填充（效果传播不生效的既有行为）
+    sym_to_unit = {f.sym.id: f for f in units if f.sym is not None}
     cur: list[I.Fn] = []  # 单元素游标
 
     def add_direct(name: str) -> None:

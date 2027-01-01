@@ -1,4 +1,4 @@
-// 树遍历解释器（specs/expressions.md 求值顺序；TASK-SPAWN-002 同步确定子集）。
+// 树遍历解释器（specs/expressions.md 求值顺序；TASK-SPAWN-002 协作式 FIFO）。
 // 错误消息按 Go 参考实现逐字复刻（含行号前缀的有无）。
 
 import type {
@@ -110,6 +110,7 @@ export function wrap64(n: bigint): bigint {
 }
 
 export class Interp {
+  readonly pending: (() => void)[] = [];
   readonly globals = new Env(undefined);
   private readonly structs = new Map<string, StructDef>();
   private readonly enums = new Map<string, EnumDef>();
@@ -303,8 +304,13 @@ export class Interp {
         throw this.errf(s.line, "import 由装载器在合并前展开（不应执行到这里）");
 
       case "go":
-        // 单线程解释器：go 同步立即执行（语义子集，输出确定）
-        this.evalCall(s.call, env);
+        // 单线程解释器：go 入队等待空通道接收（语义子集，输出确定）
+        {
+          const fn = this.eval(s.call.callee, env);
+          if (fn.k !== "closure") throw new RtError("go 目标必须是函数");
+          const args = this.evalArgs(s.call.args, env);
+          this.pending.push(() => this.callClosure(fn, args));
+        }
         return;
 
       default:

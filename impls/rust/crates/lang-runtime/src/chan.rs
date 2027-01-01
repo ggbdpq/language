@@ -95,7 +95,7 @@ impl ChannelTable {
         if chan.buf.len() >= CHAN_CAP {
             return Err(RtError::new(
                 RtErrorKind::ChanFull,
-                format!("向已满的 channel 发送（容量 {}）", CHAN_CAP),
+                format!("channel 缓冲已满（{}）", CHAN_CAP),
             ));
         }
         chan.buf.push_back(v);

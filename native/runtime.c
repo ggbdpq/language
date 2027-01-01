@@ -12,7 +12,8 @@
 
 typedef int64_t Word;
 _Static_assert(sizeof(void *) == sizeof(Word), "native requires a 64-bit host");
-typedef struct { Word count, capacity, *data; } Array;
+typedef struct Array { Word count, capacity, *data; struct Array *prev; } Array;
+static Array *arrays;
 typedef struct Block { struct Block *prev; size_t used, size; Word data[]; } Block;
 static Block *heap;
 
@@ -37,7 +38,18 @@ static void *alloc_bytes(size_t n) {
     return p;
 }
 
+Word rt_mark(void) { return (Word)arrays; }
+void rt_drop(Word mark) {
+    while (arrays != (Array *)mark) {
+        Array *a = arrays;
+        arrays = a->prev;
+        free(a->data);
+        free(a);
+    }
+}
+
 static void release(void) {
+    rt_drop(0);
     while (heap) {
         Block *b = heap;
         heap = b->prev;
@@ -45,15 +57,21 @@ static void release(void) {
     }
 }
 
-Word rt_new(void) { return (Word)alloc_bytes(sizeof(Array)); }
+Word rt_new(void) {
+    Array *a = calloc(1, sizeof(Array));
+    if (!a) fail("out of memory");
+    a->prev = arrays;
+    arrays = a;
+    return (Word)a;
+}
 Word rt_size(Word a) { return ((Array *)a)->count; }
 void rt_push(Word a, Word v) {
     Array *buf = (Array *)a;
     if (buf->count == buf->capacity) {
         if ((uint64_t)buf->capacity > SIZE_MAX / sizeof(Word) / 2) fail("array overflow");
         buf->capacity = buf->capacity ? buf->capacity * 2 : 8;
-        Word *data = alloc_bytes((size_t)buf->capacity * sizeof(Word));
-        if (buf->count) memcpy(data, buf->data, (size_t)buf->count * sizeof(Word));
+        Word *data = realloc(buf->data, (size_t)buf->capacity * sizeof(Word));
+        if (!data) fail("out of memory");
         buf->data = data;
     }
     buf->data[buf->count++] = v;

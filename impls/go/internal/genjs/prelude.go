@@ -283,16 +283,18 @@ function langGoMul(a, b) {
   if (typeof a === 'number' && typeof b === 'number') return a * b;
   throw new Error("*= 类型不符");
 }
-// —— 并发：chan（decisions #59/#63）。recv 语义为阻塞直到有值；→JS 的 go 在语句处
-// 同步执行完（decisions #57），故 recv 执行时要么有值、要么永远无人 send（死锁 → Err）
+// 空通道接收时才推进任务。
 function langGoNewChan() { return { __langGoChan: true, items: [] }; }
 function langGoChanSend(ch, v) {
   if (!ch || !ch.__langGoChan) throw new Error("send 需要通道");
   if (ch.items.length >= 1024) throw new Error("channel 缓冲已满（1024）");
   ch.items.push(v);
 }
-function langGoChanRecv(ch) {
+const langGoPending = [];
+function langGoSpawn(fn, args) { langGoPending.push(() => fn(...args)); }
+async function langGoChanRecv(ch) {
   if (!ch || !ch.__langGoChan) throw new Error("recv 需要通道");
+  while (!ch.items.length && langGoPending.length) await langGoPending.shift()();
   if (ch.items.length === 0) return { __langGoRes: true, ok: false, v: undefined, e: langGoErr("channel 空") };
   return { __langGoRes: true, ok: true, v: ch.items.shift(), e: undefined };
 }

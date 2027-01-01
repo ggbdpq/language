@@ -69,6 +69,14 @@ func (it *Interp) preludeStdlib() {
 			return nil, fmt.Errorf("recv 需要通道，得到 %s", typeName(args[0]))
 		}
 
+		for len(ch.Items) == 0 && len(it.Pending) > 0 {
+			task := it.Pending[0]
+			it.Pending = it.Pending[1:]
+
+			if err := task(); err != nil {
+				return nil, err
+			}
+		}
 		if len(ch.Items) == 0 {
 			return errResult(it, "channel 空"), nil
 		}

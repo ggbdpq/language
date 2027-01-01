@@ -10,7 +10,7 @@
 //!   `Ref` 值自带 Place（装箱纪律：`BoxNew` 分配 box 槽，读 `Deref` 写 `RefSet`）；
 //! - 闭包：`ClosureNew` 弹出捕获的 Ref 值存入闭包环境；调用时逐槽落地到
 //!   被调函数局部表前 `capture_count` 个槽位（按引用共享，VALUE-CAPTURE-004）；
-//! - `go`（`Spawn`）= 同步确定子集：立即执行至返回，返回值丢弃
+//! - `go`（`Spawn`）= 协作式 FIFO：入队等待调度，返回值丢弃
 //!   （TASK-SPAWN-002）；
 //! - for-in 迭代器：`IterNew` 快照元素序列，迭代器本体以 box 槽引用形态
 //!   驻留局部槽（不跨块压栈），`IterNext` 耗尽跳 `done`（CTRL-FORIN-003）；
@@ -39,6 +39,7 @@ struct StackVal {
 pub struct IrMachine<'p> {
     /// 运行时状态（堆/环境/channel/调度/定义表/内建表）。
     pub machine: Machine,
+    pending: std::collections::VecDeque<(u32, Vec<Value>)>,
     program: &'p IrProgram,
     /// StructId → 运行时 StructDefId（装载序 = 声明序）。
     struct_ids: Vec<StructDefId>,
@@ -98,6 +99,7 @@ impl<'p> IrMachine<'p> {
             struct_ids,
             enum_ids,
             iters: HashMap::new(),
+            pending: Default::default(),
         }
     }
 
@@ -415,8 +417,8 @@ impl<'p> IrMachine<'p> {
                     .into_iter()
                     .map(|e| e.v)
                     .collect();
-                // 同步确定子集：立即执行至返回，返回值丢弃（TASK-SPAWN-002）
-                self.call_function(func.0, args, None, out)?;
+                // 协作式 FIFO：入队等待调度，返回值丢弃（TASK-SPAWN-002）
+                self.pending.push_back((func.0, args));
             }
             Inst::ClosureNew { func, captures } => {
                 let n = usize::from(*captures);
@@ -792,11 +794,18 @@ impl<'p> IrMachine<'p> {
                         format!("recv 需要通道，得到 {}", ch.type_hint()),
                     ));
                 };
+                while self.machine.chans.len(*id)? == 0 {
+                    let Some((func, argv)) = self.pending.pop_front() else {
+                        break;
+                    };
+                    self.call_function(func, argv, None, out)?;
+                }
                 let v = match self.machine.chans.try_recv(*id)? {
                     lang_runtime::RecvOutcome::Value(v) => self.machine.ok_value(v),
-                    lang_runtime::RecvOutcome::Empty => self
-                        .machine
-                        .err_value(Value::str(lang_runtime::CHAN_EMPTY_MSG)),
+                    lang_runtime::RecvOutcome::Empty => self.machine.err_value(
+                        self.machine
+                            .error_value(lang_runtime::CHAN_EMPTY_MSG.into()),
+                    ),
                 };
                 stack.push(StackVal { v, place: None });
             }

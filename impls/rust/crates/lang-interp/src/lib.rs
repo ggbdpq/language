@@ -9,7 +9,7 @@
 //! - 求值顺序按 EVAL-*：callee 先、实参左到右、方法接收者先、赋值 target
 //!   地址组件先于右值（EVAL-ASSIGN-003）、短路（EVAL-SHORTCUT-006）；
 //! - 值语义全部委托 lang-runtime（struct clone 拷贝、容器共享、Place 写回）；
-//! - `go` 语句实参立即求值快照后同步执行（TASK-SPAWN-002 同步确定子集）；
+//! - `go` 语句实参立即求值快照后入队（TASK-SPAWN-002 协作式 FIFO）；
 //! - `?` 的 Err 载荷在函数边界合成 `Err` 返回值（RESULT-TRY-003）；
 //! - `extern` 调用报「仅转译可用」（FFI-001）；
 //! - 宿主内建（jsonParse/jsonStringify）由本 crate 实现（Host 类别在路由前拦截，
@@ -139,6 +139,7 @@ pub(crate) fn signal_to_rt(s: Signal) -> RtError {
 pub struct Interp {
     /// 运行时状态（堆/环境/channel/调度/定义表/内建表）。
     pub machine: Machine,
+    pending: std::collections::VecDeque<(FunctionId, EnvId, Vec<Value>)>,
     /// struct 名 → 运行时 def（按声明语句执行序登记，TS 证据同构）。
     structs: HashMap<String, StructDefId>,
     /// enum 名 → 运行时 def。
@@ -155,6 +156,7 @@ impl Interp {
     /// 新解释器（携带既有运行时状态机；预载定义与核心内建已就绪）。
     pub fn new(machine: Machine) -> Interp {
         let mut interp = Interp {
+            pending: Default::default(),
             machine,
             structs: HashMap::new(),
             enums: HashMap::new(),
@@ -336,10 +338,18 @@ impl Interp {
             } => self.decl_fn(name, recv.as_ref(), params, body, env),
             Stmt::StructDecl { name, fields, .. } => self.decl_struct(name, fields),
             Stmt::EnumDecl { name, cases, .. } => self.decl_enum(name, cases),
-            // go = 同步确定子集：实参在此处求值后立即执行至返回，返回值丢弃
-            // （TASK-SPAWN-002；等价直接调用，输出确定）。
+            // go = 协作式 FIFO：实参在此处求值后入队等待调度，返回值丢弃
+            // （TASK-SPAWN-002；加入任务队列，输出确定）。
             Stmt::Go { call, .. } => {
-                self.eval(call, env, out)?;
+                let Expr::Call { callee, args, .. } = call else {
+                    return Err(RtError::internal("expected task call").into());
+                };
+                let cv = self.eval(callee, env, out)?;
+                let Value::Closure { func, env: cenv } = self.machine.deref_value(&cv)? else {
+                    return Err(RtError::internal("expected task function").into());
+                };
+                let argv = self.eval_args(args, env, out)?;
+                self.pending.push_back((func, cenv, argv));
                 Ok(())
             }
             Stmt::Import { .. } => Err(Signal::Err(RtError::new(
@@ -583,6 +593,16 @@ impl Interp {
         out: &mut dyn OutputSink,
     ) -> EvalResult {
         let kind = self.machine.builtins.kind(id)?;
+        if matches!(kind, lang_runtime::BuiltinKind::Recv) {
+            if let Some(Value::Chan(ch)) = args.first() {
+                while self.machine.chans.len(*ch)? == 0 {
+                    let Some((func, env, argv)) = self.pending.pop_front() else {
+                        break;
+                    };
+                    self.call_closure_value(func, env, argv, out)?;
+                }
+            }
+        }
         if matches!(kind, lang_runtime::BuiltinKind::Host) {
             let name = self.machine.builtins.name(id)?.to_string();
             return format::host_builtin(&mut self.machine, &name, args).map_err(Signal::from);

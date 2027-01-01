@@ -178,6 +178,21 @@ extern "C" {
 // 循环头是安全点。旧槽位（包括调用者的临时值和迭代器）不移动。
 // 只复制被旧对象引用的新增值。先登记新编号，避免共享引用和环被重复复制。
 W lg_v_mark() { return W(heap.size()); }
+static std::deque<std::pair<W,W>> tasks;
+W lg_v_spawn(W fn, W args) {
+    tasks.emplace_back(fn, args);
+    return 0;
+}
+W lg_v_pending(W args) {
+    return !tasks.empty() && as(at(args, 0), Channel).items.empty();
+}
+W lg_v_target() { return tasks.front().first; }
+W lg_v_resume() {
+    W args = tasks.front().second;
+    tasks.pop_front();
+    return args;
+}
+
 W lg_v_release(W base, W root) {
     static size_t next = 512;
     // 内层回收不能持续推迟外层回收。
@@ -201,6 +216,7 @@ W lg_v_release(W base, W root) {
         for (auto &x : v.items) visit(x);
     };
     visit(root);
+    for (auto &task : tasks) visit(task.second);
     for (W i = 0; i < base; ++i) scan(heap[size_t(i)]);
     for (size_t i = 0; i < live.size(); ++i) scan(live[i]);
     heap.erase(heap.begin() + base, heap.end());
@@ -653,13 +669,17 @@ W lg_v_b_err(W args) {
 W lg_v_b_makeChan(W) { return make(Channel); }
 W lg_v_b_send(W args) {
     auto &q = as(at(args, 0), Channel).items;
-    if (q.size() >= 1024) fail("channel full");
+    if (q.size() >= 1024) fail("channel 缓冲已满（1024）");
     q.push_back(copyValue(at(args, 1)));
     return 0;
 }
 W lg_v_b_recv(W args) {
     auto &q = as(at(args, 0), Channel).items;
-    if (q.empty()) return variant("Err", {text("channel 空")});
+    if (q.empty()) {
+        W error = lg_v_record(text("error"));
+        lg_v_set(error, text("msg"), text("channel 空"));
+        return variant("Err", {error});
+    }
     W v = q.front();
     q.erase(q.begin());
     return variant("Ok", {v});

@@ -799,9 +799,11 @@ fn rangeLoop() {
     edgeCount = mark
     forget(limit)
 }
+var localArrays = false
 fn finish(v: int) {
     typed(v, returns[current])
     obligations(current, formals(), key[v], false)
+    if localArrays { put("call void @rt_drop(i64 %mark)") }
     put("ret i64 " + ir[v])
 }
 fn stmt(): bool {
@@ -901,7 +903,11 @@ fn flush(header: string) {
     slots = []
     code = []
 }
-fn lower(f: int) {
+fn lower(f: int, scalar: bool) {
+    // 标量核心只有一维数组。无全局、无数组返回时，新增数组不能逃逸到调用方。
+    let resultType = returns[f]
+    localArrays = scalar && (globalCount == 0) && (resultType[0] != "[")
+    if localArrays { put("%mark = call i64 @rt_mark()") }
     current = f
     edgeCount = 0
     pos = bodies[f]
@@ -931,6 +937,8 @@ fn lower(f: int) {
     }
 }
 fn runtimeDecls() {
+    push(moduleIR, "declare i64 @rt_mark()")
+    push(moduleIR, "declare void @rt_drop(i64)")
     push(moduleIR, "declare i64 @rt_new()")
     push(moduleIR, "declare i64 @rt_get(i64, i64)")
     push(moduleIR, "declare void @rt_set(i64, i64, i64)")
@@ -980,7 +988,7 @@ fn translate(src: [string], lowered: bool) {
                 j = j + 1
             }
         }
-        if bodies[f] >= 0 { lower(f) }
+        if bodies[f] >= 0 { lower(f, !lowered) }
         f = f + 1
     }
     var i = 0

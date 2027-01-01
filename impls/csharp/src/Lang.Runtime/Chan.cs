@@ -61,7 +61,7 @@ public sealed class ChannelTable
         var buf = r.Value.Buf;
         if (buf.Count >= ChanCap)
         {
-            return RtResult.Fail(new RtError(RtErrorKind.ChanFull, $"向已满的 channel 发送（容量 {ChanCap}）"));
+            return RtResult.Fail(new RtError(RtErrorKind.ChanFull, $"channel 缓冲已满（{ChanCap}）"));
         }
 
         buf.Enqueue(v.CloneValue());

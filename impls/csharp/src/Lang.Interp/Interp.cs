@@ -372,7 +372,7 @@ public sealed class Interp : TaskExec
             case Stmt.EnumDecl { Name: var name, Cases: var cases }:
                 return DeclEnum(name, cases);
 
-            // go = 同步确定子集：实参在此处求值快照后立即执行至返回，返回值丢弃
+            // go = 协作式 FIFO：实参在此处求值快照后入队等待调度，返回值丢弃
             // （TASK-SPAWN-002；经 Machine.Spawn 冻结调度面）。
             case Stmt.Go { Call: var call }:
                 return ExecSpawn(call, env);
@@ -1057,6 +1057,14 @@ public sealed class Interp : TaskExec
     private RtResult<Value> CallBuiltinRoute(BuiltinId id, IReadOnlyList<Value> args)
     {
         var kind = _machine.Builtins.Kind(id);
+        if (kind == BuiltinKind.Recv && args.Count == 1 && args[0] is Value.Chan ch)
+        {
+            var got = _machine.Recv(this, ch.Id);
+            if (!got.IsOk) return RtResult<Value>.Fail(got.Error!);
+            return RtResult<Value>.Ok(got.Value.IsValue
+                ? _machine.OkValue(got.Value.Payload!)
+                : _machine.ErrValue(_machine.ErrorValue(ChannelTable.ChanEmptyMsg)));
+        }
         if (kind == BuiltinKind.Host)
         {
             var name = _machine.Builtins.Name(id);

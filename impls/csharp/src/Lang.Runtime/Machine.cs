@@ -302,12 +302,12 @@ public sealed class Machine
     // —— 调度（TASK-*）——
 
     /// <summary>go f(args)：args 为 go 语句处求值的实参快照（EVAL-GO-007）；
-    /// 同步子集下 Task 在本语句点执行完毕（TASK-SPAWN-002）。载荷按值语义快照（VALUE-TASKSHARE-007）。</summary>
+    /// Task 入队，空通道接收时推进（TASK-SPAWN-002）。载荷按值语义快照（VALUE-TASKSHARE-007）。</summary>
     public RtResult Spawn(TaskExec exec, FunctionId func, IReadOnlyList<Value> args)
     {
         var snapshot = args.Select(a => a.CloneValue()).ToArray();
         Sched.Enqueue(new Task(func, snapshot));
-        return RunPending(exec);
+        return RtResult.Ok;
     }
 
     /// <summary>排空挂起 Task：逐个同步执行至返回，返回值丢弃（fire-and-forget）；
@@ -327,12 +327,15 @@ public sealed class Machine
     }
 
     /// <summary>recv(ch) 调度面：先给挂起 Task 运行机会（协作让位点），再 FIFO 出队。
-    /// 同步确定子集下队列恒空，语义与直接出队一致（TASK-SPAWN-002）。</summary>
+    /// 已有值优先，否则逐个推进任务（TASK-SPAWN-002）。</summary>
     public RtResult<RecvOutcome> Recv(TaskExec exec, ChannelId ch)
     {
-        if (Sched.Pending > 0)
+        while (Sched.Pending > 0)
         {
-            var drained = RunPending(exec);
+            var count = Chans.Len(ch);
+            if (!count.IsOk) return RtResult<RecvOutcome>.Fail(count.Error!);
+            if (count.Value != 0 || Sched.Pop() is not { } task) break;
+            var drained = exec.Call(this, task.Func, task.Args);
             if (!drained.IsOk)
             {
                 return RtResult<RecvOutcome>.Fail(drained.Error!);

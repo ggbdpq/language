@@ -32,8 +32,8 @@ public class CodeGenTests
         // enum 构造经 langGoEnumVal；int 常量为 BigInt 字面量（含负数带括号形）
         Assert.Contains("langGoEnumVal(\"Option\", \"Some\"", src);
         Assert.Contains("(-1n)", src);
-        // spawn：同步确定子集 = 直接调用 + 实参逐个拷贝快照（TASK-SPAWN-002）
-        Assert.Contains("lf5_send_task(langGoCopy(l21), langGoCopy(l20));", src);
+        // spawn：协作式 FIFO = 直接调用 + 实参逐个拷贝快照（TASK-SPAWN-002）
+        Assert.Contains("langGoSpawn(lf5_send_task, [langGoCopy(l21), langGoCopy(l20)]);", src);
         // Try：Err 存槽跳 fail 块（改写 __pc）
         Assert.Contains("if (langGoIsErr(_t", src);
         Assert.Contains("__pc = 24; break;", src);

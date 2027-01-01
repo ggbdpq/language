@@ -262,7 +262,7 @@ func (g *jsgen) emitStmt(s ir.Stmt) error {
 		return nil
 
 	case *ir.Spawn:
-		// →JS 单线程：go 同步立即执行（顺序确定；decisions #57）
+		// →JS 单线程：go 入队等待空通道接收（顺序确定；decisions #57）
 		fi := g.fns[st.Fn]
 		if fi == nil {
 			return g.errf(0, "内部错误：go 目标未注册 %s", st.Fn.Name)
@@ -279,7 +279,7 @@ func (g *jsgen) emitStmt(s ir.Stmt) error {
 			args = append(args, "langGoCopy("+arg+")")
 		}
 
-		g.w("await " + g.fnName(fi) + "(" + strings.Join(args, ", ") + ");")
+		g.w("langGoSpawn(" + g.fnName(fi) + ", [" + strings.Join(args, ", ") + "]);")
 
 		return nil
 
@@ -1223,7 +1223,7 @@ var builtins = map[string]string{
 	"bytes": "langGoBytes", "char": "langGoChar",
 	"jsonParse": "langGoJSONParse", "jsonStringify": "langGoJSONStringify",
 	"isNone": "langGoIsNone", "makeChan": "langGoNewChan",
-	"send": "langGoChanSend", "recv": "langGoChanRecv",
+	"send": "langGoChanSend", "recv": "await langGoChanRecv",
 }
 
 // exprMatch 表达式位置 match → 立即调用的 async 函数（调用侧 await）.

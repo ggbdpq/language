@@ -461,19 +461,24 @@ println(bs[1])`, "4\n97\n228\n")
 	wantOut(t, `println(len(bytes("")) == 0)`, "true\n")
 }
 
-// —— go 语句（decisions #57）：后台任务，主函数结束前 join ——
+// —— go 语句（decisions #57）：实参快照入队，通道为空时推进 ——
 
 func TestGo语句(t *testing.T) {
-	// 单线程解释器：go 同步立即执行（语义子集，输出确定）
+	// 单线程解释器：go 入队等待空通道接收（语义子集，输出确定）
 	wantOut(t, `var out = []
-fn work(n: int) {
+fn work(done: chan[int], n: int) {
     out += [n * 2]
+    send(done, n)
 }
 fn main() {
-    go work(21)
-    go work(5)
+    let done = makeChan()
+    go work(done, 21)
+    go work(done, 5)
     println(out)
-}`, "[42, 10]\n")
+    println(recv(done))
+    println(recv(done))
+    println(out)
+}`, "[]\nOk(21)\nOk(5)\n[42, 10]\n")
 	// go 的目标须是调用
 	wantErr(t, "fn main() {\n    go 1 + 1\n}", "go")
 }
@@ -501,7 +506,7 @@ println(recv(ch))`, "Err(error{msg: \"channel 空\"})\n")
 var ch = makeChan()
 send(ch, 21)
 println(pop(ch))`, "Ok(42)\n")
-	// go 生产者 + 主流程 recv：go 同步执行语义下 recv 时值已就绪（→Go 侧由阻塞 recv 等待，decisions #63）
+	// go 生产者 + 主流程 recv：空通道推进生产者
 	wantOut(t, `fn prod(ch: chan[int]) {
     send(ch, 5)
 }

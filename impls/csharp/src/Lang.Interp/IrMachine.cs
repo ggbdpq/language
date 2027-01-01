@@ -19,8 +19,8 @@ namespace Lang.Interp;
 ///   读 <see cref="Inst.Deref"/> 写 <see cref="Inst.RefSet"/>）；
 /// - 闭包：<see cref="Inst.ClosureNew"/> 弹出捕获的 Ref 值存入闭包环境；调用时逐槽落地到
 ///   被调函数局部表前 <c>capture_count</c> 个槽位（按引用共享，VALUE-CAPTURE-004）；
-/// - <c>go</c>（<see cref="Inst.Spawn"/>）= 同步确定子集：经 <see cref="Machine.Spawn"/>
-///   快照实参后立即执行至返回，返回值丢弃（TASK-SPAWN-002）；
+/// - <c>go</c>（<see cref="Inst.Spawn"/>）= 协作式 FIFO：经 <see cref="Machine.Spawn"/>
+///   快照实参后入队等待调度，返回值丢弃（TASK-SPAWN-002）；
 /// - for-in 迭代器：<see cref="Inst.IterNew"/> 快照元素序列，迭代器本体以 box 槽引用形态
 ///   驻留局部槽（不跨块压栈），<see cref="Inst.IterNext"/> 耗尽跳 done（CTRL-FORIN-003）；
 /// - <c>?</c>（<see cref="Inst.Try"/>）：Err 载荷存 err 槽跳 fail 块，函数边界合成
@@ -603,7 +603,7 @@ public sealed class IrMachine : TaskExec
                         return RtResult<BlockId?>.Fail(args.Error!);
                     }
 
-                    // 同步确定子集：Machine.Spawn 快照实参后立即执行至返回（TASK-SPAWN-002）
+                    // 协作式 FIFO：Machine.Spawn 快照实参后入队等待调度（TASK-SPAWN-002）
                     var r = _machine.Spawn(this, new FunctionId(sp.Func.Value), args.Value);
                     return r.IsOk
                         ? RtResult<BlockId?>.Ok(null)
@@ -1154,7 +1154,7 @@ public sealed class IrMachine : TaskExec
 
                     return Ok1(stack, got.Value.IsValue
                         ? _machine.OkValue(got.Value.Payload!)
-                        : _machine.ErrValue(new Value.Str(ChannelTable.ChanEmptyMsg)));
+                        : _machine.ErrValue(_machine.ErrorValue(ChannelTable.ChanEmptyMsg)));
                 }
 
             case Inst.Try tryI:

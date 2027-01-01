@@ -721,8 +721,8 @@ fn emission_covers_fixture_shape() {
     // struct 标签对象 + 动态字段
     assert!(src.contains("__langGoStruct: \"P\""));
     assert!(src.contains("langGoSetField(l13, \"x\""));
-    // spawn：同步调用 + 实参拷贝快照
-    assert!(src.contains("lf5_send_task(langGoCopy(l21), langGoCopy(l20));"));
+    // spawn：任务入队 + 实参拷贝快照
+    assert!(src.contains("langGoSpawn(lf5_send_task, [langGoCopy(l21), langGoCopy(l20)]);"));
     // Try：Err 存槽跳 fail 块
     assert!(src.contains("if (langGoIsErr(_t"));
     // BigInt int 字面量

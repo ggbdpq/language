@@ -81,11 +81,12 @@ func Effects(p *ir.Prog) []Effect {
 
 	for _, f := range order {
 		direct[f] = &fnDirect{self: map[string]bool{}}
+
+		if f.Sym != nil {
+			symToUnit[f.Sym] = f
+		}
 	}
 
-	type semanticSymbol = struct{}
-
-	_ = symToUnit
 	// 函数字面量：效果归属定义所在函数（当前单元）
 	var (
 		cur        *ir.Fn

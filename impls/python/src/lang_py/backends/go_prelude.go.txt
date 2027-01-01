@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
-	"sync"
 	"strings"
 	"time"
 )
@@ -475,25 +474,29 @@ func langGoSend(ch chan any, v any) {
 	}
 }
 
-// langGoRecv 阻塞直到有值（decisions #63）；无人 send 的死锁程序由 Go runtime panic 兜底
+// langGoRecv 优先读取缓冲，否则逐个推进任务。
 func langGoRecv(ch chan any) LangGoRes[any] {
+	for len(ch) == 0 {
+		if len(langGoPending) == 0 {
+			return LangGoResErr[any](langGoErr("channel 空"))
+		}
+		task := langGoPending[0]
+		langGoPending = langGoPending[1:]
+		task()
+	}
 	v := <-ch
 	return LangGoOk[any](v)
 }
 
 // —— 并发：go 语句 ——
 
-var langGoWG sync.WaitGroup
+var langGoPending []func()
 
 func langGoGo(f func()) {
-	langGoWG.Add(1)
-	go func() {
-		defer langGoWG.Done()
-		f()
-	}()
+	langGoPending = append(langGoPending, f)
 }
 
-func langGoWaitAll() { langGoWG.Wait() }
+func langGoWaitAll() { langGoPending = nil }
 
 // langGoChar 码点转单字符字符串
 func langGoChar(v any) string {

@@ -53,6 +53,7 @@ type ctor struct {
 
 // Interp 树遍历解释器。REPL 场景下可反复 EvalChunk，环境持久。
 type Interp struct {
+	Pending []func() error
 	Out     io.Writer
 	Globals *Env
 
@@ -256,9 +257,27 @@ func (it *Interp) execStmt(s syntax.Stmt, env *Env) error {
 		return it.errf(st.Line, "import 由装载器在合并前展开（不应执行到这里）")
 
 	case *syntax.GoStmt:
-		// 单线程解释器：go 同步立即执行（语义子集，输出确定；decisions #57）
-		_, err := it.evalCall(st.Call, env)
-		return err
+		cv, err := it.eval(st.Call.Callee, env)
+		if err != nil {
+			return err
+		}
+
+		fn, ok := cv.(*Closure)
+		if !ok {
+			return it.errf(st.Pos(), "go 目标必须是函数")
+		}
+
+		args, err := it.evalArgs(st.Call.Args, env)
+		if err != nil {
+			return err
+		}
+
+		it.Pending = append(it.Pending, func() error {
+			_, err := it.callClosure(fn, args)
+			return err
+		})
+
+		return nil
 	}
 
 	return it.errf(s.Pos(), "未知语句")

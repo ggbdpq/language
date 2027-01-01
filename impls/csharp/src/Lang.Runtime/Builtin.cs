@@ -362,7 +362,7 @@ public static class BuiltinDispatch
 
                     return got.Value.IsValue
                         ? RtResult<Value>.Ok(machine.OkValue(got.Value.Payload!))
-                        : RtResult<Value>.Ok(machine.ErrValue(new Value.Str(ChannelTable.ChanEmptyMsg)));
+                        : RtResult<Value>.Ok(machine.ErrValue(machine.ErrorValue(ChannelTable.ChanEmptyMsg)));
                 }
 
             case BuiltinKind.IsNone:

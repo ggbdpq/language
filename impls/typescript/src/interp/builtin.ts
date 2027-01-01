@@ -344,6 +344,7 @@ function recv(it: Interp, args: Val[]): Val {
   if (ch.k !== "chan") {
     throw new RtError(`recv 需要通道，得到 ${typeName(ch)}`);
   }
+  while (!ch.items.length && it.pending.length) it.pending.shift()!();
   if (ch.items.length === 0) {
     return errResult(it, "channel 空");
   }

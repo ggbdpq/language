@@ -320,15 +320,15 @@ impl Machine {
     // —— 调度（TASK-*）——
 
     /// `go f(args)`：args 为 go 语句处求值的实参快照（EVAL-GO-007）；
-    /// 同步子集下 Task 在本语句点执行完毕（TASK-SPAWN-002）。
+    /// Task 入队，空通道接收时推进（TASK-SPAWN-002）。
     pub fn spawn(
         &mut self,
-        exec: &mut dyn TaskExec,
+        _exec: &mut dyn TaskExec,
         func: FunctionId,
         args: Vec<Value>,
     ) -> RtResult<()> {
         self.sched.enqueue(crate::sched::Task { func, args });
-        self.run_pending(exec)
+        Ok(())
     }
 
     /// 排空挂起 Task：逐个同步执行至返回，返回值丢弃（fire-and-forget）；
@@ -341,10 +341,11 @@ impl Machine {
     }
 
     /// `recv(ch)` 调度面：先给挂起 Task 运行机会（协作让位点），再 FIFO 出队。
-    /// 同步确定子集下队列恒空，语义与直接出队一致（TASK-SPAWN-002）。
+    /// 已有值优先，否则逐个推进任务（TASK-SPAWN-002）。
     pub fn recv(&mut self, exec: &mut dyn TaskExec, ch: ChannelId) -> RtResult<RecvOutcome> {
-        if self.sched.pending() > 0 {
-            self.run_pending(exec)?;
+        while self.chans.len(ch)? == 0 {
+            let Some(task) = self.sched.pop() else { break };
+            exec.call(self, task.func, task.args)?;
         }
         self.chans.try_recv(ch)
     }
@@ -765,14 +766,15 @@ mod tests {
     // —— TASK-SPAWN-002：同步执行 + 实参快照 ——
 
     #[test]
-    fn spawn_runs_to_completion_at_statement_point() {
+    fn spawn_defers_until_scheduled() {
         let mut m = Machine::new();
         let f = m.register_function("sendOne");
         let mut exec = RecExec::new();
         // 实参在 go 语句处求值快照（此处由测试直接给 owned Vec）
         m.spawn(&mut exec, f, vec![Value::Int(1), Value::str("x")])
             .unwrap();
-        // spawn 返回即执行完毕（同步子集）
+        assert!(exec.calls.is_empty());
+        m.run_pending(&mut exec).unwrap();
         assert_eq!(exec.calls.len(), 1);
         assert_eq!(exec.calls[0].0, f);
         assert_eq!(exec.calls[0].1, vec![Value::Int(1), Value::str("x")]);
@@ -805,6 +807,7 @@ mod tests {
         let f = m.register_function("chain");
         let mut exec = NestedExec { depth: 3, calls: 0 };
         m.spawn(&mut exec, f, vec![]).unwrap();
+        m.run_pending(&mut exec).unwrap();
         // 手算：depth=3 → 恰好 3 次调用后排空
         assert_eq!(exec.calls, 3);
     }
@@ -817,7 +820,8 @@ mod tests {
             calls: vec![],
             fail: true,
         };
-        let err = m.spawn(&mut exec, f, vec![]).unwrap_err();
+        m.spawn(&mut exec, f, vec![]).unwrap();
+        let err = m.run_pending(&mut exec).unwrap_err();
         assert_eq!(err.kind(), RtErrorKind::Assert);
     }
 
@@ -909,7 +913,7 @@ mod tests {
             } => {
                 assert_eq!(def, m.defs.result_def());
                 assert_eq!(case, 1);
-                assert_eq!(payloads, vec![Value::str(CHAN_EMPTY_MSG)]);
+                assert_eq!(payloads, vec![m.error_value(CHAN_EMPTY_MSG.into())]);
             }
             other => panic!("期望 Result 值，得到 {:?}", other),
         }

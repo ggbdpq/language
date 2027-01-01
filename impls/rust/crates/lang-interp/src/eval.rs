@@ -275,7 +275,7 @@ impl Interp {
         }
     }
 
-    fn eval_args(
+    pub(crate) fn eval_args(
         &mut self,
         args: &[Expr],
         env: lang_runtime::EnvId,

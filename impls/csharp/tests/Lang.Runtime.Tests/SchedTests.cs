@@ -4,21 +4,22 @@ namespace Lang.Runtime.Tests;
 
 /// <summary>
 /// 调度器与 spawn 语义（specs/concurrency.md TASK-MODEL-001 / TASK-SPAWN-002 / TASK-DETERMINISM-003
-/// + specs/expressions.md EVAL-GO-007）：实参快照、语句点同步排空、嵌套 spawn、错误上抛、返回值丢弃。
+/// + specs/expressions.md EVAL-GO-007）：实参快照、语句点入队、嵌套 spawn、错误上抛、返回值丢弃。
 /// </summary>
 public class SchedTests
 {
     // —— TASK-SPAWN-002：同步执行 + 实参快照 ——
 
     [Fact]
-    public void Spawn_RunsToCompletionAtStatementPoint()
+    public void Spawn_DefersUntilScheduled()
     {
         var m = new Machine();
         var f = m.RegisterFunction("sendOne");
         var exec = new RecExec();
         // 实参在 go 语句处求值快照（此处由测试直接给列表）
         T.Ok(m.Spawn(exec, f, new Value[] { T.I(1), T.S("x") }));
-        // spawn 返回即执行完毕（同步子集）
+        Assert.Empty(exec.Calls);
+        T.Ok(m.RunPending(exec));
         Assert.Single(exec.Calls);
         Assert.Equal(f, exec.Calls[0].Func);
         Assert.Equal(new Value[] { T.I(1), T.S("x") }, exec.Calls[0].Args);
@@ -35,6 +36,7 @@ public class SchedTests
         var exec = new RecExec();
         T.Ok(m.Spawn(exec, f, args));
         args.Clear();
+        T.Ok(m.RunPending(exec));
         Assert.Equal(T.I(1), exec.Calls[0].Args[0]);
         Assert.Equal(T.S("🦀𝕏"), exec.Calls[0].Args[1]);
     }
@@ -46,6 +48,7 @@ public class SchedTests
         var f = m.RegisterFunction("chain");
         var exec = new NestedExec(3);
         T.Ok(m.Spawn(exec, f, Array.Empty<Value>()));
+        T.Ok(m.RunPending(exec));
         // 手算：depth=3 → 恰好 3 次调用后排空
         Assert.Equal(3, exec.Calls);
         Assert.Equal(0, m.Sched.Pending);
@@ -83,19 +86,20 @@ public class SchedTests
         var m = new Machine();
         var f = m.RegisterFunction("boom");
         var exec = new RecExec { Fail = true };
-        var err = T.Err(m.Spawn(exec, f, Array.Empty<Value>()));
+        T.Ok(m.Spawn(exec, f, Array.Empty<Value>()));
+        var err = T.Err(m.RunPending(exec));
         Assert.Equal(RtErrorKind.Assert, err.Kind);
         // 返回值 Int(99) 被调度器丢弃：无返回值通道、无挂起
         Assert.Empty(exec.Calls);
         Assert.Equal(0, m.Sched.Pending);
     }
 
-    // —— 协作让位点：recv 先排空挂起 Task 再出队 ——
+    // —— 协作让位点：recv 在通道为空时推进任务 ——
 
     [Fact]
     public void Recv_YieldsToPendingTasksFirst()
     {
-        // 直接入队（绕过 Spawn 的即时排空），recv 时先让挂起 Task 跑：
+        // 直接入队，recv 时先让挂起 Task 跑：
         // Task 向 ch send 7 → recv 拿到 Ok(7)
         var m = new Machine();
         var ch = m.MakeChanValue();
@@ -106,7 +110,10 @@ public class SchedTests
         var got = T.Ok(m.Recv(exec, chId));
         Assert.True(got.IsValue);
         Assert.Equal(T.I(7), got.Payload);
-        // 队列被全部排空（两个 Task 都跑过）
+        // 第一条消息就绪即停止，第二个任务留到下次接收。
+        Assert.Equal(1, exec.Calls);
+        Assert.Equal(1, m.Sched.Pending);
+        Assert.Equal(T.I(7), T.Ok(m.Recv(exec, chId)).Payload);
         Assert.Equal(2, exec.Calls);
         Assert.Equal(0, m.Sched.Pending);
     }

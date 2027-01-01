@@ -20,7 +20,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 )
 
 // ———— 值表示（全动态 any 域） ————
@@ -808,19 +807,13 @@ func langGoCallClosure(c any, args ...any) any {
 
 // ———— 并发：go 语句与 chan（TASK-*/CHAN-*） ————
 
-var langGoWG sync.WaitGroup
+var langGoPending []func()
 
-// langGoGo spawn 发射形：实参快照在 []any 字面量处立即求值（EVAL-GO-007），
-// 闭包只持有切片头，循环内 spawn 不与后续迭代竞写
 func langGoGo(f func(...any), args []any) {
-	langGoWG.Add(1)
-	go func() {
-		defer langGoWG.Done()
-		f(args...)
-	}()
+	langGoPending = append(langGoPending, func() { f(args...) })
 }
 
-func langGoWaitAll() { langGoWG.Wait() }
+func langGoWaitAll() { langGoPending = nil }
 
 func langGoNewChan() chan any { return make(chan any, 1024) }
 
@@ -837,11 +830,19 @@ func langGoSend(ch, v any) {
 	}
 }
 
-// langGoRecv 阻塞直到有值（CHAN-RECV-003）；确无 send 方时由宿主死锁 panic 兜底
+// langGoRecv 优先读取缓冲，否则逐个推进任务。
 func langGoRecv(ch any) LangGoEnum {
 	c, ok := ch.(chan any)
 	if !ok {
 		panic("recv 需要通道，得到 " + langGoTypeName(ch))
+	}
+	for len(c) == 0 {
+		if len(langGoPending) == 0 {
+			return LangGoEnum{Name: "Result", Tag: "Err", Vals: []any{langGoErr("channel 空")}}
+		}
+		task := langGoPending[0]
+		langGoPending = langGoPending[1:]
+		task()
 	}
 	v := <-c
 	return LangGoEnum{Name: "Result", Tag: "Ok", Vals: []any{v}}

@@ -1,10 +1,10 @@
 namespace Lang.BackendJs;
 
 /// <summary>
-/// →JS 产物内联运行时（ESM 无依赖；int=BigInt、同步确定子集、struct 标签对象）。
+/// →JS 产物内联运行时（ESM 无依赖；int=BigInt、协作式 FIFO、struct 标签对象）。
 ///
 /// <para>文本按 lang-rs <c>lang_backend_js::prelude</c>（集成轮修复后的最新结论）逐行移植：
-/// 无 async（spawn = 直接调用 + 实参快照，TASK-SPAWN-002）；chan = 数组队列（CHAN-MAP-005）；
+/// 无 async（spawn = 实参快照入队 + 实参快照，TASK-SPAWN-002）；chan = 数组队列（CHAN-MAP-005）；
 /// <b>映射键类型前缀</b>（<c>i:/s:/b:</c>）+ <c>#o:</c> 原始键条目保首插序——参考实现
 /// <c>String(k)</c> 使 int 1 与 string "1" 撞键的 bug 直接规避；JSON 面按 RUNTIME-JSON-002
 /// 硬契约（码点序键、HTML 转义、int64 精度、-0 → <c>0</c>）。</para>
@@ -460,7 +460,7 @@ function langGoTryErrOf(v) {
   return e;
 }
 
-// ———— 引用装箱/闭包/chan/迭代（同步确定子集） ————
+// ———— 引用装箱/闭包/chan/迭代（协作式 FIFO） ————
 
 function langGoBox(v) { return { __langGoRef: true, V: langGoCopy(v) }; }
 function langGoDeref(v) { return v && v.__langGoRef ? langGoCopy(v.V) : v; }
@@ -479,8 +479,11 @@ function langGoSend(ch, v) {
   if (ch.items.length >= 1024) throw new Error("channel 缓冲已满（1024）");
   ch.items.push(langGoCopy(v));
 }
+const langGoPending = [];
+function langGoSpawn(fn, args) { langGoPending.push(() => fn(...args)); }
 function langGoRecv(ch) {
   if (!ch || !ch.__langGoChan) throw new Error("recv 需要通道，得到 " + langGoTypeName(ch));
+  while (!ch.items.length && langGoPending.length) langGoPending.shift()();
   if (ch.items.length === 0) return langGoEnumVal("Result", "Err", langGoErr("channel 空"));
   return langGoEnumVal("Result", "Ok", ch.items.shift());
 }

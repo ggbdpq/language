@@ -34,6 +34,7 @@ class Module:
         self.functions = []
         self.indirect = {}
         self.calls = set()
+        self.tasks = {}
 
     def primitive(self, name, *args):
         types = tuple("string" if arg.startswith('"') else "int" for arg in args)
@@ -84,6 +85,16 @@ class Module:
                 if size == arity:
                     self.functions.append(f"if n == {i} {{ return f{i}({env}{args}) }}")
             self.functions.extend(['assert(false, "invalid closure")', "return 0", "}"])
+        if "b_recv" in self.primitives:
+            pending = self.primitive("pending", "args")
+            target = self.primitive("target")
+            resume = self.primitive("resume")
+            self.functions.extend(["fn receive(args: int): int {", f"while {pending} != 0 {{",
+                                   f"let task = {target}", f"let argv = {resume}"])
+            for index, arity in sorted(self.tasks.items()):
+                args = "".join(", " + self.primitive("at", "argv", str(i)) for i in range(arity))
+                self.functions.append(f"if task == {index} {{ f{index}(0{args}) }}")
+            self.functions.extend(["}", "return v_b_recv(args)", "}"])
         declarations = []
         for name, types in sorted(self.primitives.items()):
             params = ", ".join(f"a{i}: {t}" for i, t in enumerate(types))
@@ -189,8 +200,10 @@ class Function:
             self.lines.append("break" if isinstance(s, I.Break) else "continue")
             return True
         elif isinstance(s, I.Spawn):
-            # TASK-SPAWN-002：选择规范允许的同步确定性调度。
-            self.invoke(f"f{self.m.ids[s.fn]}", "0", s.args)
+            index = self.m.ids[s.fn]
+            self.m.tasks[index] = len(s.args)
+            args = self.pack(self.call("copy", self.expr(x)) for x in s.args)
+            self.effect("spawn", str(index), args)
         elif isinstance(s, I.FnDef):
             index = len(self.m.ids)
             self.m.ids[s.fn.sym] = index
@@ -279,6 +292,9 @@ class Function:
             if x.builtin:
                 if x.builtin not in BUILTINS:
                     raise LangError("native: unsupported builtin " + x.builtin)
+                if x.builtin == "recv":
+                    self.m.primitive("b_recv", "args")
+                    return self.temp(f"receive({self.args(x.args)})")
                 if x.builtin == "len":
                     return self.call("length", self.expr(x.args[0]))
                 return self.call("b_" + x.builtin, self.args(x.args))

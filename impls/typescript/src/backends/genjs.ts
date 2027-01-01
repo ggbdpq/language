@@ -28,7 +28,7 @@ const builtins: Readonly<Record<string, string>> = {
   bytes: "langGoBytes", char: "langGoChar",
   jsonParse: "langGoJSONParse", jsonStringify: "langGoJSONStringify",
   isNone: "langGoIsNone", makeChan: "langGoNewChan",
-  send: "langGoChanSend", recv: "langGoChanRecv",
+  send: "langGoChanSend", recv: "await langGoChanRecv",
 };
 
 type IrArm = { readonly pat: IrPat; readonly body: IrExpr };
@@ -188,13 +188,13 @@ class JsGen {
         return;
 
       case "spawn": {
-        // →JS 单线程：go 同步立即执行（顺序确定）
+        // →JS 单线程：go 入队等待空通道接收（顺序确定）
         const fi = s.fn !== undefined ? this.fns.get(s.fn) : undefined;
         if (fi === undefined) {
           throw new JsError(`内部错误：go 目标未注册 ${s.fn?.name ?? "?"}`);
         }
         const args = s.args.map((a) => `langGoCopy(${this.expr(a)})`);
-        this.w(`await ${this.fnName(fi)}(${args.join(", ")});`);
+        this.w(`langGoSpawn(${this.fnName(fi)}, [${args.join(", ")}]);`);
         return;
       }
 
