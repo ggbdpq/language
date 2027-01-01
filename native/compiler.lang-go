@@ -541,7 +541,7 @@ fn builtin(s: string, args: [int]): int {
     if s == "push" {
         ensure(n == 2, "push arity")
         typed(args[1], element(t))
-        put("call void @rt_push(i64 " + x + ", i64 " + ir[args[1]] + ")")
+        put("call void @array_push(i64 " + x + ", i64 " + ir[args[1]] + ")")
         return value("unit", "0")
     }
     if s == "assert" {
@@ -659,7 +659,7 @@ fn prefix(): int {
     need("]")
     let args = "(i64 " + ir[v] + ", i64 " + ir[idx] + ")"
     if tag[v] == "string" { return value("string", register("call i64 @rt_char_at" + args)) }
-    return value(element(tag[v]), register("call i64 @rt_get" + args))
+    return value(element(tag[v]), register("call i64 @array_get" + args))
 }
 fn expr(minPrec: int): int {
     var a = prefix()
@@ -936,13 +936,62 @@ fn lower(f: int, scalar: bool) {
         i = i + 1
     }
 }
+// Array 头部依次为长度、容量、数据指针。数据缓冲独立分配，元素写入
+// 不会修改容量或数据指针；扩容后必须重新取址。越界和分配错误交给运行时。
+fn arrayHelpers() {
+    push(moduleIR, "define internal i64 @array_get(i64 %a, i64 %i) alwaysinline {")
+    push(moduleIR, "%p = inttoptr i64 %a to ptr")
+    push(moduleIR, "%n = load i64, ptr %p")
+    push(moduleIR, "%ok = icmp ult i64 %i, %n")
+    push(moduleIR, "br i1 %ok, label %read, label %slow")
+    push(moduleIR, "read:")
+    push(moduleIR, "%slot = getelementptr i64, ptr %p, i64 2")
+    push(moduleIR, "%data = load ptr, ptr %slot")
+    push(moduleIR, "%addr = getelementptr i64, ptr %data, i64 %i")
+    push(moduleIR, "%v = load i64, ptr %addr")
+    push(moduleIR, "ret i64 %v")
+    push(moduleIR, "slow:")
+    push(moduleIR, "call void @rt_bounds()")
+    push(moduleIR, "unreachable")
+    push(moduleIR, "}")
+    push(moduleIR, "declare void @rt_bounds() cold noreturn")
+    push(moduleIR, "define internal void @array_push(i64 %a, i64 %v) alwaysinline {")
+    push(moduleIR, "entry:")
+    push(moduleIR, "%p = inttoptr i64 %a to ptr")
+    push(moduleIR, "%n = load i64, ptr %p")
+    push(moduleIR, "%cap = getelementptr i64, ptr %p, i64 1")
+    push(moduleIR, "%c = load i64, ptr %cap, !alias.scope !2")
+    push(moduleIR, "%slot = getelementptr i64, ptr %p, i64 2")
+    push(moduleIR, "%data = load ptr, ptr %slot, !alias.scope !2")
+    push(moduleIR, "%ok = icmp ult i64 %n, %c")
+    push(moduleIR, "br i1 %ok, label %write, label %grow")
+    push(moduleIR, "grow:")
+    push(moduleIR, "%more = call ptr @rt_grow(ptr %data, i64 %c)")
+    push(moduleIR, "%doubled = shl i64 %c, 1")
+    push(moduleIR, "%empty = icmp eq i64 %c, 0")
+    push(moduleIR, "%newcap = select i1 %empty, i64 8, i64 %doubled")
+    push(moduleIR, "store i64 %newcap, ptr %cap")
+    push(moduleIR, "store ptr %more, ptr %slot")
+    push(moduleIR, "br label %write")
+    push(moduleIR, "write:")
+    push(moduleIR, "%buf = phi ptr [ %data, %entry ], [ %more, %grow ]")
+    push(moduleIR, "%addr = getelementptr i64, ptr %buf, i64 %n")
+    push(moduleIR, "store i64 %v, ptr %addr, !noalias !2")
+    push(moduleIR, "%next = add i64 %n, 1")
+    push(moduleIR, "store i64 %next, ptr %p")
+    push(moduleIR, "ret void")
+    push(moduleIR, "}")
+    push(moduleIR, "declare ptr @rt_grow(ptr, i64)")
+    push(moduleIR, "!2 = !{!3}")
+    push(moduleIR, "!3 = distinct !{!3, !4}")
+    push(moduleIR, "!4 = distinct !{!4}")
+}
 fn runtimeDecls() {
     push(moduleIR, "declare i64 @rt_mark()")
     push(moduleIR, "declare void @rt_drop(i64)")
     push(moduleIR, "declare i64 @rt_new()")
-    push(moduleIR, "declare i64 @rt_get(i64, i64)")
+    arrayHelpers()
     push(moduleIR, "declare void @rt_set(i64, i64, i64)")
-    push(moduleIR, "declare void @rt_push(i64, i64)")
     push(moduleIR, "declare i64 @rt_size(i64)")
     push(moduleIR, "declare i64 @rt_len(i64)")
     push(moduleIR, "declare i64 @rt_char_at(i64, i64)")
