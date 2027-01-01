@@ -139,10 +139,12 @@ func (p *program) start(ip *ir.Prog) error {
 		}
 
 		p.key(name)
+
 		host := ""
 		if fn.Extern {
 			host = fn.ExternHost + "." + name
 		}
+
 		p.function(params, fn.Body, host)
 		p.rt("define")
 		p.drop()
@@ -261,6 +263,7 @@ func (p *program) call(c *ir.Call) {
 	switch {
 	case c.Builtin != "":
 		p.key(c.Builtin)
+
 		if c.Builtin != "recv" {
 			p.arguments("builtin", c.Args)
 			return
