@@ -18,7 +18,7 @@ using W = int64_t;
 using std::string;
 using std::vector;
 enum Kind { Unit, Int, Real, Bool, Text, List, Map, Record, Variant, Cell, Ref,
-            Closure, Range, Iter, Channel };
+            Closure, Range, Iter, Channel, Rows };
 using Key = std::variant<W, bool, string>;
 using Index = std::unordered_map<Key, size_t>;
 struct Value {
@@ -35,6 +35,9 @@ struct Value {
 constexpr W bias = W(1) << 62;
 static std::deque<Value> heap{Value(Unit), Value(Bool), Value(Bool, 1)};
 
+// 严格 ARM64 经 GOT 只读堆顶；仅分配和压缩会改变槽数。
+extern "C" { W lg_v_heap_top = W(heap.size()); }
+
 [[noreturn]] static void fail(const string &s) {
     std::fprintf(stderr, "%s\n", s.c_str());
     std::exit(1);
@@ -43,21 +46,45 @@ static W make(Kind k, W n = 0) {
     if (k == Int && n >= -bias && n < bias) return n - bias;
     if (k == Bool) return n ? 2 : 1;
     heap.emplace_back(k, n);
-    return W(heap.size() - 1);
+    lg_v_heap_top = W(heap.size());
+    return lg_v_heap_top - 1;
 }
-static Value &val(W id) {
+static Value &raw(W id) {
     if (id <= 0 || uint64_t(id) >= heap.size()) fail("invalid value");
     return heap[size_t(id)];
 }
+// 紧凑数组共享一份字段键表，items 按行存放值槽。通用接口需要独立
+// 记录时原地展开一次，数组编号不变，所有别名同时看到相同的记录。
+static void expandRows(Value &v) {
+    vector<W> records;
+    records.reserve(v.n);
+    for (size_t i = 0; i < v.items.size(); i += v.keys.size()) {
+        W row = make(Record);
+        auto &r = raw(row);
+        r.text = v.text;
+        r.keys = v.keys;
+        r.items.assign(v.items.begin() + i, v.items.begin() + i + v.keys.size());
+        records.push_back(row);
+    }
+    v = Value(List);
+    v.items = std::move(records);
+}
+static Value &val(W id) {
+    auto &v = raw(id);
+    if (v.kind == Rows) expandRows(v);
+    return v;
+}
 static Value &as(W id, Kind k) {
-    auto &v = val(id);
+    auto &v = k == List ? val(id) : raw(id);
     if (v.kind != k) fail("unexpected value type");
     return v;
 }
 static W number(W id) { return id < 0 ? id + bias : as(id, Int).n; }
-static Kind kind(W id) { return id < 0 ? Int : val(id).kind; }
+static Kind kind(W id) { return id < 0 ? Int : raw(id).kind; }
 static W at(W id, W index) {
-    auto &a = val(id).items;
+    auto &v = val(id);
+    if (v.kind == Variant && v.end && index == 0) return v.n;
+    auto &a = v.items;
     if (index < 0 || uint64_t(index) >= a.size()) fail("index out of bounds");
     return a[size_t(index)];
 }
@@ -78,7 +105,7 @@ static W variant(const string &tag, vector<W> payload = {}) {
     return v;
 }
 static W copyValue(W id) {
-    if (id <= 0 || val(id).kind != Record) return id;
+    if (id <= 0 || raw(id).kind != Record) return id;
     W out = make(Record);
     val(out) = val(id);
     for (W &item : val(out).items) item = copyValue(item);
@@ -138,8 +165,12 @@ static bool equal(W a, W b) {
     case Real: return l.real == r.real;
     case Text: return l.text == r.text;
     case Variant:
-        return l.text == r.text && std::equal(l.items.begin(), l.items.end(),
-                                                r.items.begin(), r.items.end(), equal);
+        if (l.text != r.text) return false;
+        if (l.end || r.end) {
+            if ((!l.end && l.items.size() != 1) || (!r.end && r.items.size() != 1)) return false;
+            return equal(at(a, 0), at(b, 0));
+        }
+        return std::equal(l.items.begin(), l.items.end(), r.items.begin(), r.items.end(), equal);
     default: fail("not comparable");
     }
 }
@@ -193,11 +224,12 @@ W lg_v_resume() {
     return args;
 }
 
+static constexpr size_t gcWindow = 512;
 W lg_v_release(W base, W root) {
-    static size_t next = 512;
+    static size_t next = gcWindow;
     // 内层回收不能持续推迟外层回收。
     static W lastBase = 0;
-    if (heap.size() < size_t(base) + 512 || (heap.size() < next && base >= lastBase)) return root;
+    if (heap.size() < size_t(base) + gcWindow || (heap.size() < next && base >= lastBase)) return root;
     lastBase = base;
     vector<W> forwarded(heap.size() - size_t(base));
     std::deque<Value> live;
@@ -206,12 +238,12 @@ W lg_v_release(W base, W root) {
         auto &dst = forwarded[size_t(id - base)];
         if (!dst) {
             dst = base + W(live.size());
-            live.push_back(std::move(val(id)));
+            live.push_back(std::move(raw(id)));
         }
         id = dst;
     };
     auto scan = [&](Value &v) {
-        if (v.kind == Cell || v.kind == Ref) visit(v.n);
+        if (v.kind == Cell || v.kind == Ref || (v.kind == Variant && v.end)) visit(v.n);
         for (auto &k : v.keys) visit(k);
         for (auto &x : v.items) visit(x);
     };
@@ -221,10 +253,15 @@ W lg_v_release(W base, W root) {
     for (size_t i = 0; i < live.size(); ++i) scan(live[i]);
     heap.erase(heap.begin() + base, heap.end());
     for (auto &v : live) heap.emplace_back(std::move(v));
-    next = heap.size() + std::max<size_t>(512, heap.size() / 2);
+    lg_v_heap_top = W(heap.size());
+    next = heap.size() + std::max(gcWindow, heap.size() / 2);
     return root;
 }
-W lg_v_reclaim(W base) { return lg_v_release(base, 0); }
+W lg_v_reclaim(W base) {
+    if (heap.size() < size_t(base) + gcWindow) return 0;
+    return lg_v_release(base, 0);
+}
+W lg_v_number(W id) { return number(id); }
 W lg_v_integer(W n) { return make(Int, n); }
 W lg_v_boolean(W n) { return make(Bool, !!n); }
 W lg_v_truth(W id) { return as(id, Bool).n; }
@@ -253,6 +290,13 @@ W lg_v_code(W id, W arity) {
     return v.n;
 }
 W lg_v_env(W id) { return at(id, 0); }
+// 严格路径 Result 单载荷内联到 n；用 end 区分载荷为 unit 与无载荷。
+W lg_v_result(W name, W payload) {
+    W id = make(Variant, payload);
+    val(id).text = as(name, Text).text;
+    val(id).end = 1;
+    return id;
+}
 W lg_v_variant0(W name) { return variant(as(name, Text).text); }
 W lg_v_variant1(W name, W x) { return variant(as(name, Text).text, {x}); }
 W lg_v_variant2(W name, W x, W y) { return variant(as(name, Text).text, {x, y}); }
@@ -270,6 +314,51 @@ W lg_v_map() { return make(Map); }
 W lg_v_append(W id, W value) {
     as(id, List).items.push_back(copyValue(value));
     return 0;
+}
+static bool packRow(W id, const Value &layout, const W *fields) {
+    auto &v = raw(id);
+    if (v.kind == List && v.items.empty()) {
+        v.kind = Rows;
+        v.text = layout.text;
+        v.keys = layout.keys;
+    }
+    if (v.kind != Rows || v.keys != layout.keys || v.text != layout.text) return false;
+    // Rows.end 非零表示曾写入非立即整数。保守保留，避免扫描时提前解箱或触发错误。
+    for (size_t i = 0; i < layout.keys.size(); ++i) v.end |= fields[i] >= 0;
+    v.items.insert(v.items.end(), fields, fields + layout.keys.size());
+    ++v.n;
+    return true;
+}
+W lg_v_append_row(W id, W value) {
+    if (value <= 0) return lg_v_append(id, value);
+    auto &r = raw(value);
+    if (r.kind == Record && !r.keys.empty() &&
+        std::all_of(r.items.begin(), r.items.end(), [](W x) {
+            return x && (kind(x) == Int || kind(x) == Bool);
+        }) && packRow(id, r, r.items.data())) return 0;
+    return lg_v_append(id, value);
+}
+W lg_v_pack(W id, W shape, W a, W b, W c, W d, W e, W f) {
+    auto &layout = as(shape, Record);
+    W fields[] = {a, b, c, d, e, f};
+    size_t width = layout.keys.size();
+    if (!width || width > 6) fail("invalid row width");
+    if (!packRow(id, layout, fields)) {
+        W row = copyValue(shape);
+        val(row).items.assign(fields, fields + width);
+        as(id, List).items.push_back(row);
+    }
+    return 0;
+}
+W lg_v_count(W id) {
+    auto &v = raw(id);
+    if (v.kind == Rows) return v.n;
+    return W(as(id, List).items.size());
+}
+W lg_v_row_index(W id, W key) {
+    W i = number(key);
+    if (i < 0 || i >= lg_v_count(id)) fail("index out of bounds");
+    return i;
 }
 W lg_v_at(W id, W index) { return at(id, index); }
 W lg_v_set(W obj, W key, W value) {
@@ -302,6 +391,62 @@ W lg_v_get(W obj, W key) {
     auto i = lookup(v, key);
     if (i == v.keys.size()) fail("missing key");
     return v.items[i];
+}
+W lg_v_field(W obj, W key, W slot) {
+    auto &v = val(deref(obj));
+    // 静态字段按声明序排列；动态边界仍须核对实际键。
+    if (v.kind == Record && uint64_t(slot) < v.keys.size() && v.keys[slot] == key)
+        return v.items[slot];
+    return lg_v_get(obj, key);
+}
+// 不跨调用保留 vector 地址。追加可迁移底层存储，回收也可改写槽号。
+static W *rowSlot(W id, W index, W key, W slot) {
+    auto &v = raw(id);
+    if (v.kind != Rows || uint64_t(slot) >= v.keys.size() || v.keys[slot] != key) return nullptr;
+    if (uint64_t(index) >= uint64_t(v.n)) fail("index out of bounds");
+    return &v.items[size_t(index) * v.keys.size() + slot];
+}
+W lg_v_row_field(W id, W index, W key, W slot) {
+    if (auto *field = rowSlot(id, index, key, slot)) return *field;
+    return lg_v_field(at(id, index), key, slot);
+}
+// 仅复制立即数槽，不保留 vector 地址。零槽使后续读取按原求值顺序检查。
+W lg_v_snapshot(W id, W index, W shape, W *out) {
+    const auto &v = raw(id);
+    auto width = v.keys.size();
+    if (v.kind != Rows || v.end || width < 2 || width > 4 || uint64_t(index) >= uint64_t(v.n) ||
+        v.keys != as(shape, Record).keys || uint64_t(index) >= v.items.size() / width) {
+        std::fill_n(out, 4, 0);
+    } else {
+        std::copy_n(v.items.data() + size_t(index) * width, width, out);
+        std::fill(out + width, out + 4, 0);
+    }
+    return 0;
+}
+W lg_v_row_int(W id, W index, W key, W slot) {
+    return number(lg_v_row_field(id, index, key, slot));
+}
+// Darwin ARM64 的双指针返回值在 x0/x1。仅供无调用、无分配的只读扫描区间使用。
+struct ScanSpan { const W *first, *limit; };
+ScanSpan lg_v_scan_begin(W id, W shape, W count, W width) {
+    auto &v = raw(id);
+    if (v.kind != Rows || v.end || count <= 0 || count != v.n || width <= 0 ||
+        uint64_t(width) != v.keys.size() || v.keys != as(shape, Record).keys ||
+        v.items.size() % width || v.items.size() / width != uint64_t(count)) return {};
+    return {v.items.data(), v.items.data() + v.items.size()};
+}
+W lg_v_accumulate(W cell, W delta) {
+    auto &dst = as(cell, Cell).n;
+    dst = make(Int, W(uint64_t(number(dst)) + uint64_t(delta)));
+    return 0;
+}
+W lg_v_row_set(W id, W index, W key, W slot, W value) {
+    if (auto *field = rowSlot(id, index, key, slot)) {
+        if (value >= 0) raw(id).end = 1;
+        *field = copyValue(value);
+        return 0;
+    }
+    return lg_v_set(at(id, index), key, value);
 }
 W lg_v_slice(W obj, W lo, W hi) {
     W a = number(lo), b = number(hi);
@@ -358,7 +503,7 @@ W lg_v_add(W a, W b) {
     switch (kind(a)) {
     case Text: return text(val(a).text + as(b, Text).text);
     case Real: return real(val(a).real + as(b, Real).real);
-    case List: {
+    case Rows: case List: {
         W id = make(List);
         for (auto x : val(a).items) lg_v_append(id, x);
         for (auto x : as(b, List).items) lg_v_append(id, x);
@@ -368,7 +513,7 @@ W lg_v_add(W a, W b) {
     }
 }
 W lg_v_extend(W a, W b) {
-    if (kind(a) != List) return lg_v_add(a, b);
+    if (kind(a) != List && kind(a) != Rows) return lg_v_add(a, b);
     auto &items = as(b, List).items;
     size_t n = items.size();
     for (size_t i = 0; i < n; ++i) lg_v_append(a, items[i]);
@@ -474,6 +619,7 @@ static string format(W id, bool json = false, int depth = 0) {
             if (v.text == "None") return "null";
             fail("invalid JSON variant");
         }
+        if (v.end) return v.text + "(" + format(v.n, false, depth + 1) + ")";
         if (v.items.empty()) return v.text;
         out = v.text + "("; close = ")"; break;
     case Map: case Record:
@@ -638,7 +784,8 @@ W lg_v_b_float(W args) {
     return real(double(number(at(args, 0))));
 }
 W lg_v_length(W value) {
-    auto &v = val(deref(value));
+    auto &v = raw(deref(value));
+    if (v.kind == Rows) return make(Int, v.n);
     if (v.kind == Text)
         return make(Int, std::count_if(v.text.begin(), v.text.end(), [](char c) { return (c & 0xc0) != 0x80; }));
     if (v.kind == Range) return make(Int, v.end <= v.n ? 0 : W(uint64_t(v.end) - uint64_t(v.n)));

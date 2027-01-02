@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,16 +42,23 @@ const base = 1 << 32
 func align(n, a int) int { return (n + a - 1) & -a }
 
 type image struct {
-	buf     []byte
-	labels  map[string]int
-	refs    map[int]string
-	slots   map[string]int
-	fn      string
-	frame   int
-	globals []string
-	library string
-	boxed   bool
-	last    string
+	buf       []byte
+	labels    map[string]int
+	refs      map[int]string
+	slots     map[string]int
+	fn        string
+	frame     int
+	globals   []string
+	library   string
+	boxed     bool
+	last      string
+	lowered   bool
+	scanWidth int
+	foldStart int
+	foldRegs  map[int]uint32
+	foldExits []int
+	scanVars  []string
+	refsSSA   map[string]int
 }
 
 func (m *image) emit(w uint32) { m.buf = le.AppendUint32(m.buf, w) }
@@ -79,7 +87,15 @@ func (m *image) store(name string, r uint32) {
 		m.last = ""
 		return
 	}
-	m.emit(0xf90003e0 | m.slot(name) | r)
+	// 无调用的扫描区间内，前六个新局部（累加器、列和短路临时值）驻留 x3..x8。
+	if m.scanWidth != 0 && strings.HasPrefix(name, "%v") && len(m.scanVars) < 6 && !slices.Contains(m.scanVars, name) {
+		m.scanVars = append(m.scanVars, name)
+	}
+	if i := slices.Index(m.scanVars, name); i >= 0 {
+		m.emit(0xaa0003e0 | r<<16 | uint32(i+3))
+	} else {
+		m.emit(0xf90003e0 | m.slot(name) | r)
+	}
 	m.last = ""
 	if r == 0 {
 		m.last = name
@@ -102,6 +118,14 @@ func (m *image) load(s string, r uint32) {
 	}
 	if strings.HasPrefix(s, "%") {
 		if s == last && r == 0 {
+			// 仅一次定义和一次使用的 SSA 临时量已在 x0，撤掉紧邻的写栈。
+			if m.refsSSA[s] == 2 && le.Uint32(m.buf[len(m.buf)-4:]) == 0xf90003e0|m.slot(s) {
+				m.buf = m.buf[:len(m.buf)-4]
+			}
+			return
+		}
+		if i := slices.Index(m.scanVars, s); i >= 0 {
+			m.emit(0xaa0003e0 | uint32(i+3)<<16 | r)
 			return
 		}
 		_, ok := m.slots[s]
@@ -127,6 +151,105 @@ var arithmetic = map[string]uint32{
 }
 var predicates = map[string]uint32{"eq": 0, "ne": 1, "slt": 11, "sgt": 12, "sle": 13, "sge": 10}
 var split = strings.NewReplacer(",", " ", "(", " ", ")", " ", "@", "_")
+
+// scan_begin 保证区间非空。x2..x8 各保存一列，x15 累加，x9 装载大常量。
+// 比较失败直接跳到写回点，游标仍指向触发守卫的行。
+func (m *image) foldOp(t []string, dst, line string) {
+	operand := func(i int) int {
+		require(i < len(t) && t[i-1] == "i64", line)
+		v, err := strconv.Atoi(t[i])
+		require(err == nil && v >= 0, line)
+		return v
+	}
+	reg := func(i int) uint32 {
+		r, ok := m.foldRegs[operand(i)]
+		require(ok, line)
+		return r
+	}
+	switch t[2] {
+	case "_lg_v_fold_load":
+		if m.foldRegs == nil {
+			m.foldRegs = make(map[int]uint32)
+			m.emit(0xd280000f) // mov x15,0
+			m.foldStart = len(m.buf)
+		}
+		slot := operand(4)
+		require(len(t) == 5 && slot < m.scanWidth && len(m.foldRegs) < 7 && m.foldRegs[slot] == 0, line)
+		r := uint32(2 + len(m.foldRegs))
+		m.foldRegs[slot] = r
+		m.emit(0xf9400140 | uint32(slot)<<10 | r)
+		m.emit(0x8b0e0000 | r<<5 | r)
+	case "_lg_v_fold_madd":
+		require(len(t) == 7, line)
+		m.emit(0x9b003c0f | reg(6)<<16 | reg(4)<<5) // madd x15,a,b,x15
+		m.emit(0x8b0d014a)
+		m.emit(0xeb0b015f)
+		back := (m.foldStart - len(m.buf)) / 4
+		require(back >= -(1<<18), line)
+		m.emit(0x54000003 | (uint32(back)&0x7ffff)<<5) // b.lo
+		for _, at := range m.foldExits {
+			off := (len(m.buf) - at) / 4
+			require(off < 1<<18, line)
+			le.PutUint32(m.buf[at:], le.Uint32(m.buf[at:])|uint32(off)<<5)
+		}
+		m.foldRegs, m.foldExits = nil, nil
+		m.emit(0xaa0f03e0)
+		require(dst != "", line)
+		m.store(dst, 0)
+	default:
+		cond, ok := predicates[strings.TrimPrefix(t[2], "_lg_v_fold_")]
+		require(ok && len(t) == 9, line)
+		a := reg(4)
+		if operand(8) == 0 {
+			m.emit(0xeb00001f | reg(6)<<16 | a<<5)
+		} else if v := operand(6); v < 4096 {
+			m.emit(0xf100001f | uint32(v)<<10 | a<<5)
+		} else {
+			m.load(t[6], 9)
+			m.emit(0xeb09001f | a<<5)
+		}
+		m.foldExits = append(m.foldExits, len(m.buf))
+		m.emit(0x54000000 | cond)
+	}
+}
+
+// 只接受 armfront 生成的扫描区间。x10 游标、x11 尾后地址、x12 起点、
+// x13 行字节数、x14 立即整数偏移。地址不进入用户值，区间内禁止其他调用。
+func (m *image) scanOp(t []string, line string) {
+	m.last = ""
+	switch t[2] {
+	case "_lg_v_scan_more":
+		require(len(t) == 3, line)
+		m.emit(0xeb0b015f) // cmp x10, x11
+		m.emit(0x9a9f27e0) // cset x0, lo
+	case "_lg_v_scan_load":
+		require(len(t) == 5 && t[3] == "i64", line)
+		slot, err := strconv.Atoi(t[4])
+		require(err == nil && slot >= 0 && slot < m.scanWidth, line)
+		m.emit(0xf9400140 | uint32(slot)<<10) // ldr x0, [x10, #slot*8]
+		m.emit(0x8b0e0000)                    // add x0, x0, x14
+	case "_lg_v_scan_step":
+		require(len(t) == 3, line)
+		m.emit(0x8b0d014a) // add x10, x10, x13
+		m.emit(0xd2800000)
+	case "_lg_v_scan_done":
+		require(len(t) == 3, line)
+		m.emit(0xcb0c0140) // sub x0, x10, x12
+		m.emit(0x9acd0800) // udiv x0, x0, x13
+		for i, name := range m.scanVars {
+			m.emit(0xf90003e0 | m.slot(name) | uint32(i+3))
+		}
+		m.scanVars = nil
+		m.scanWidth = 0
+	default:
+		require(false, "call inside row scan: "+line)
+	}
+}
+
+func (m *image) heapTop() {
+	m.branch(0x58000009, "_lg_v_heap_top") // ldr x9, GOT
+	m.emit(0xf9400129)                     // ldr x9,[x9]
+}
 
 // 每个 SSA 值有自己的帧槽。参数使用 x0..x7；宽除法的两个操作数
 // 均来自 i64 符号扩展，SDIV 的溢出行为等于宽除法后截断。
@@ -180,12 +303,106 @@ func (m *image) instruction(line string) {
 	case "call":
 		require(len(t) >= 3 && len(t)%2 == 1 && len(t) <= 19, line)
 		require(strings.HasPrefix(t[2], "_lg_") || strings.HasPrefix(t[2], "_rt_") || strings.HasPrefix(t[2], "_array_"), line)
+		if m.scanWidth != 0 {
+			if strings.HasPrefix(t[2], "_lg_v_fold_") {
+				m.last = ""
+				m.foldOp(t, dst, line)
+				return
+			}
+			require(m.foldRegs == nil, line)
+			m.scanOp(t, line)
+			if dst == "" {
+				return
+			}
+			break
+		}
+		// 快路径不装载普通字段读取的四个参数。缺失槽才进入原运行时。
+		var skip int
+		if m.lowered && t[2] == "_lg_v_pick" {
+			require(len(t) == 11 && dst != "", line)
+			slot, err := strconv.Atoi(t[10])
+			off, ok := m.slots["%snapshot"+t[10]]
+			require(ok && err == nil && slot >= 0 && slot < 4, line)
+			m.emit(0xf94003e9 | uint32(off)<<10) // ldr x9,[sp,#off]
+			m.emit(0xb4000089)                   // cbz x9,+16
+			m.emit(0xd2e80000)
+			m.emit(0x8b090000)
+			skip = len(m.buf)
+			m.emit(0)
+			t[2] = "_lg_v_row_int"
+		}
 		for i := 3; i < len(t); i += 2 {
 			require(t[i] == "i64", line)
 			m.load(t[i+1], uint32((i-3)/2))
 		}
 		m.last = ""
+		if m.lowered {
+			switch t[2] {
+			case "_lg_v_snapshot":
+				require(len(t) == 9, line)
+				// x3 指向本帧四个连续保留槽，偏移按页和字节拆开。
+				for i := 0; i < 4; i++ {
+					m.slot("%snapshot" + strconv.Itoa(i))
+				}
+				offset := uint32(m.slots["%snapshot0"]) * 8
+				m.emit(0x914003e3 | (offset>>12)<<10) // add x3,sp,#pages,lsl #12
+				m.emit(0x91000063 | (offset&4095)<<10)
+			case "_lg_v_mark":
+				require(len(t) == 3 && dst != "", line)
+				m.heapTop()
+				m.store(dst, 9)
+				return
+			case "_lg_v_release", "_lg_v_reclaim":
+				// 堆顶未变时本层没有新增槽，根值无需重定位；非空层仍交给运行时判断。
+				release := t[2] == "_lg_v_release"
+				require(release && len(t) == 7 || !release && len(t) == 5, line)
+				m.heapTop()
+				m.emit(0xeb00013f) // cmp x9,x0
+				m.emit(0x54000061) // b.ne +12
+				if release {
+					m.emit(0xaa0103e0)
+				} else {
+					m.emit(0xd2800000)
+				}
+				m.emit(0x14000002)
+			case "_lg_v_integer", "_lg_v_number":
+				require(len(t) == 5 && dst != "", line)
+				// 仅负槽对应立即整数；其余保留运行时宽整数及类型检查。
+				if t[2] == "_lg_v_integer" {
+					m.emit(0xd2e80009) // mov x9, #1<<62
+					m.emit(0xcb09000a) // sub x10,x0,x9
+					m.emit(0xb7f8006a) // tbnz x10,#63,+12
+					m.branch(0x94000000, t[2])
+					m.emit(0x14000002)
+					m.emit(0xaa0a03e0) // mov x0,x10
+				} else {
+					m.emit(0xb7f80060) // tbnz x0,#63,+12
+					m.branch(0x94000000, t[2])
+					m.emit(0x14000003)
+					m.emit(0xd2e80009)
+					m.emit(0x8b090000) // add x0,x0,x9
+				}
+				m.store(dst, 0)
+				return
+			}
+		}
 		m.branch(0x94000000, t[2])
+		if skip != 0 {
+			le.PutUint32(m.buf[skip:], 0x14000000|uint32((len(m.buf)-skip)/4))
+		}
+		if t[2] == "_lg_v_scan_begin" {
+			require(m.lowered && len(t) == 11, line)
+			width, err := strconv.Atoi(t[10])
+			require(err == nil && width > 0 && width <= 4096, line)
+			m.scanWidth = width
+			m.emit(0xaa0003ea) // mov x10, x0
+			m.emit(0xaa0103eb) // mov x11, x1
+			m.emit(0xaa0003ec) // mov x12, x0
+			m.load(strconv.Itoa(width*8), 13)
+			m.emit(0xd2e8000e) // mov x14, #1<<62
+			m.emit(0xf100001f) // cmp x0, #0
+			m.emit(0x9a9f07e0) // cset x0, ne
+		}
 		if dst == "" {
 			return
 		}
@@ -220,6 +437,12 @@ var literal = regexp.MustCompile(`^@(s[0-9]+) = private constant \[([0-9]+) x i8
 var escapeByte = regexp.MustCompile(`\\[0-9A-Fa-f]{2}`)
 
 func (m *image) compile(ir []byte) {
+	if m.lowered && bytes.Contains(ir, []byte("@lg_v_scan_begin(")) {
+		m.refsSSA = map[string]int{}
+		for _, name := range regexp.MustCompile(`%r[0-9]+\b`).FindAll(ir, -1) {
+			m.refsSSA[string(name)]++
+		}
+	}
 	s := bufio.NewScanner(bytes.NewReader(ir))
 	s.Buffer(nil, 1<<20)
 	for s.Scan() {
@@ -262,6 +485,7 @@ func (m *image) compile(ir []byte) {
 				m.store(t[i+1], uint32((i-3)/2))
 			}
 		} else if line == "}" {
+			require(m.scanWidth == 0, "unterminated row scan")
 			// LDR/STR 的 12 位偏移以 8 字节为单位；SUB 的立即数则按页和字节拆开。
 			size := uint32(align(len(m.slots)*8, 16))
 			le.PutUint32(m.buf[m.frame:], 0xd14003ff|(size>>12)<<10)
@@ -328,6 +552,13 @@ func (m *image) link(f *macho.File) {
 		}
 	}
 	for off, name := range m.refs {
+		if name == "_lg_v_heap_top" {
+			target, ok := got[name]
+			delta := target - off
+			require(ok && delta >= 0 && delta < 1<<20 && le.Uint32(m.buf[off:]) == 0x58000009, "invalid heap mark")
+			le.PutUint32(m.buf[off:], 0x58000009|uint32(delta/4)<<5)
+			continue
+		}
 		target, ok := m.labels[name]
 		require(ok, "unresolved "+name)
 		if op := le.Uint32(m.buf[off:]); op&0x9f000000 == 0x10000000 {
@@ -515,7 +746,7 @@ func signatureHeader(codeEnd, textSize int) []byte {
 }
 
 // 固定安装目录与入口；禁止从程序目录选工具或替换运行时对象。
-func frontend(dir string) []byte {
+func (m *image) frontend(dir string) []byte {
 	home := filepath.Dir(filepath.Dir(dir))
 	hash := sha256.New()
 	for _, name := range []string{"compiler.lang-go", "runtime.c", "lower.py", "typed.py", "values.cpp", "direct.c", "arm64.go", "../impls/go/armfront/lower.go", "driver.mjs"} {
@@ -564,6 +795,7 @@ func frontend(dir string) []byte {
 	if e == nil {
 		return ir
 	}
+	m.lowered = true
 	ir, text, e = run(lower(), "--lowered")
 	if e != nil {
 		fmt.Fprint(os.Stderr, text)
@@ -655,7 +887,7 @@ func main() {
 	check(err)
 	dir := filepath.Dir(exe)
 	m := image{buf: make([]byte, 4096), labels: map[string]int{}, refs: map[int]string{}}
-	ir := frontend(dir)
+	ir := m.frontend(dir)
 	if ir == nil {
 		// 仅前端子集不支持时走现有后端，证明失败或链接失败不能回退。
 		driver := filepath.Join(filepath.Dir(filepath.Dir(dir)), "driver.mjs")
