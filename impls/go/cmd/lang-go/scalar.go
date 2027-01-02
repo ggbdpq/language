@@ -49,7 +49,7 @@ func scalarCompiler(home string) (string, error) {
 	install := filepath.Join(home, "out", "go")
 	hash := sha256.New()
 
-	for _, part := range []string{"compiler.lang-go", "runtime.c", "lower.py", "typed.py", "values.cpp", "driver.mjs"} {
+	for _, part := range []string{"compiler.lang-go", "runtime.c", "lower.py", "typed.py", "values.cpp", "direct.c", "driver.mjs"} {
 		data, readErr := os.ReadFile(filepath.Join(home, part)) // #nosec G304 G703 -- fixed manifest inside validated home
 		if readErr != nil {
 			return "", readErr

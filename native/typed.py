@@ -174,6 +174,8 @@ PARALLEL = r"""
 #include <algorithm>
 #include <future>
 #include <thread>
+#include <condition_variable>
+#include <mutex>
 // 线程只计算返回值。队列、溢出检查和可观察的发送都留在调度线程。
 #define LG_PARALLEL
 struct Compute {
@@ -185,15 +187,55 @@ struct Compute {
 static void schedule(Channel ch, std::function<Word()> work) {
     tasks.emplace_back(Compute{std::move(ch), std::move(work), {}});
 }
+// 主线程只投递已证明纯净的连续前缀；工作线程从不等待其他任务。
+struct Pool {
+    std::mutex lock;
+    std::condition_variable ready;
+    std::deque<std::packaged_task<Word()>> jobs;
+    std::vector<std::thread> threads;
+    bool stop = false;
+    void worker() {
+        for (;;) {
+            std::unique_lock<std::mutex> guard(lock);
+            ready.wait(guard, [this] { return stop || !jobs.empty(); });
+            if (stop) return;
+            auto job = std::move(jobs.front());
+            jobs.pop_front();
+            guard.unlock();
+            job();
+        }
+    }
+    void submit(Compute& task, size_t desired) {
+        if (threads.size() < desired)
+            threads.emplace_back([this] { worker(); });
+        std::packaged_task<Word()> job(task.work);
+        auto result = job.get_future().share();
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            jobs.emplace_back(std::move(job));
+        }
+        task.result = std::move(result);
+        ready.notify_one();
+    }
+    ~Pool() {
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            stop = true;
+        }
+        ready.notify_all();
+        for (auto& thread : threads) thread.join();
+    }
+};
 static void startReady() {
     static const unsigned limit = std::min(16u, std::thread::hardware_concurrency());
     if (tasks.size() < 2 || limit < 2) return;
+    static Pool pool;
     for (size_t i = 0; i < limit && i < tasks.size(); ++i) {
         auto* task = tasks[i].target<Compute>();
         if (!task) break;
         if (task->result.valid()) continue;
         try {
-            task->result = std::async(std::launch::async, task->work).share();
+            pool.submit(*task, i + 1);
         } catch (const std::system_error&) {
             // 线程不可用时，尚未启动的工作仍可按序在调用线程完成。
             break;
@@ -250,6 +292,10 @@ class Emitter:
             self.lines.append(CHANNEL)
         self.workers = {f.sym: f for f in self.p.fns if channels and parallel_worker(f)}
         arrays = any(int_array(a.typ) for f in self.workers.values() for a in f.params)
+        self.shared_arrays = arrays
+        if arrays:
+            self.lines[0] = HEADER.replace("using Array = std::vector<T>*;",
+                                           "using Array = std::shared_ptr<std::vector<T>>;")
         self.mutable = not arrays
         if self.workers:
             self.lines.append(PARALLEL)
@@ -329,8 +375,11 @@ class Emitter:
                     t = s.local.typ
                     require(t and t.kind == TK.SLICE)
                     typ(t)
-                    self.emit(f"std::vector<{typ(t.elem)}> {name}_buf;")
-                    self.emit(f"auto {name} = &{name}_buf;")
+                    if self.shared_arrays:
+                        self.emit(f"auto {name} = std::make_shared<std::vector<{typ(t.elem)}>>();")
+                    else:
+                        self.emit(f"std::vector<{typ(t.elem)}> {name}_buf;")
+                        self.emit(f"auto {name} = &{name}_buf;")
                     if s.init.elems:
                         self.emit(f"{name}->reserve({len(s.init.elems)});")
                     for a in s.init.elems:
@@ -345,10 +394,7 @@ class Emitter:
                 require(s.fn in self.workers or all(a.typ.kind in (TK.INT, TK.FLOAT, TK.STRING, TK.BOOL, TK.CHAN) for a in s.args))
                 values = [self.expr(a) for a in s.args]
                 if s.fn in self.workers:
-                    for i, a in enumerate(s.args):
-                        if int_array(a.typ):
-                            owner = self.save(f"std::make_shared<std::vector<Word>>(*{values[i]})")
-                            values[i] = owner + ".get()"
+                    # 任务按值捕获共享所有权；入队后写入仍由 mutable 检查拒绝。
                     ch = values.pop(channel_pos(self.workers[s.fn]))
                     args = ", ".join(values)
                     self.emit(f"schedule({ch}, [=]() {{ return compute_{self.ids[s.fn]}({args}); }});")

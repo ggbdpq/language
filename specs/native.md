@@ -78,3 +78,10 @@ fn positive(x: int): int requires x >= 1 ensures result > 0 {
 - 在返回类型之后、requires 之前可写 `with pure`、`with IO`、`with STATE` 或 `with IO, STATE`。IO 对应打印，STATE 包括可变全局读写和数组写入。按调用图迭代推断实际效果，包括未经标注的中间调用和递归。这里的 pure 仅限制这两类效果，不保证终止、不抛错或隔离系统资源。支持通过相等关系传递不等约束，结合非严格顺序推导严格顺序。
 - 已自举的五个核心均可直接从标准输入读取单文件标量源码、输出 LLVM IR。在 POSIX 系统执行 `sh native/rebuild.sh "$PWD/native/out/go/compiler" "$PWD/new-core"` 可从可信种子重建并逐字节比较三份 IR。输出目录须不存在，仍需 shell、Clang、链接器及系统库。首次从源码自举仍需宿主与 Node。
 - POSIX Go CLI 对单文件标量程序的 `check --contracts`、`build llvm` 和强制重编译或无 Node 时的 `build native` 直接使用已校验版本的核心；扩展语法走原有完整路径。另四套 CLI 的调度依赖不变。自举五套后运行 `python3 native/test_next.py`。
+
+## 直接对象、批量构建与有符号约束
+
+- Darwin arm64 的 Node 驱动在链接缓存未命中时，先尝试用 [direct.c](../native/direct.c) 生成可重定位 Mach-O 对象。支持空初始化、无分支 main 中的整数常量、加减乘和按位与或异或、整数打印及字符分隔符。按 i64 回绕折叠，最多 4095 个按序编号的运算和 4096 次打印调用。仅专用退出码 2 回退到 LLVM，工具异常不回退。仍使用系统 SDK、ld、runtime.o。首次自举需要 Clang；Go CLI 强制重编译的独立标量路径仍用 Clang。不是通用的自研链接器。
+- 对静态布局程序可从仓库根运行 `python3 -I -S native/batch.py go DIR1 DIR2`，第二个位置参数选择已自举的宿主（go、typescript、python、rust、csharp）。每批只启动一次 Python，逐目录重新检查并编译，不缓存用户语义。普通输入不启动 Node；含契约的模块保留原证明流程。每个目录单独原子发布，失败即停止，已完成目录不撤销。动态装箱和纯标量请用标准 CLI。该入口不使用链接缓存。
+- `requires x - y <= 3, y + z <= 7` 可推出 `x + z <= 10`。有符号变量对支持加减、上界或下界与整数常量，采用带镜像边的稀疏差分约束，按需松弛，不把溢出的路径权重当作证据。约束表示数学整数上的关系，不改变表达式的机器整数语义。未实现完整八边形强闭包。
+- STATE 细分为 READ（可变全局读取）、WRITE（全局赋值）、APPEND（追加）、UPDATE（数组元素写入），可组合，复合全局赋值需要 READ 和 WRITE。仍通过调用图检查传递效果。执行 `python3 native/test_p3.py` 覆盖证明边界、越权拒绝、线程多轮复用、批处理隔离和宿主相关对象测试。

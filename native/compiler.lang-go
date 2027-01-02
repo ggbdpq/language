@@ -42,14 +42,17 @@ var cops: [string] = []
 var edgesA: [string] = []
 var edgesB: [string] = []
 var edgesOp: [string] = []
+var weights: [int] = []
 var edgeCount = 0
+var pairOp: [string] = []
+var pairTerm: [string] = []
 var allowed: [int] = []
 var effects: [int] = []
 var callers: [int] = []
 var callees: [int] = []
 var audit = false
 
-// 位 1: 输出，位 2: 可变全局及数组写入。递归调用按不动点传播。
+// 位 1: 输出，位 2/4: 全局读写，位 8/16: 数组追加及更新。递归调用按不动点传播。
 fn effect(bit: int) {
     if audit { effects[current] = effects[current] | bit }
 }
@@ -308,6 +311,14 @@ fn contractTerm(f: int, after: bool): string {
     return s
 }
 fn arrayType(t: string): bool { return t[0] == "[" }
+fn stateCapability(): int {
+    if eat("READ") { return 2 }
+    if eat("WRITE") { return 4 }
+    if eat("APPEND") { return 8 }
+    if eat("UPDATE") { return 16 }
+    need("STATE")
+    return 30
+}
 fn signature(internal: bool) {
     let f = len(funcs)
     let s = nameToken()
@@ -331,7 +342,7 @@ fn signature(internal: bool) {
     var t = "unit"
     if eat(":") { t = parseType() }
     push(returns, t)
-    push(allowed, 3)
+    push(allowed, 31)
     push(effects, 0)
     if at() == "with" {
         audit = true
@@ -341,8 +352,7 @@ fn signature(internal: bool) {
         if !eat("pure") {
             while true {
                 if eat("IO") { allowed[f] = allowed[f] | 1 } else {
-                    need("STATE")
-                    allowed[f] = allowed[f] | 2
+                    allowed[f] = allowed[f] | stateCapability()
                 }
                 if !eat(",") { break }
             }
@@ -371,6 +381,15 @@ fn signature(internal: bool) {
             push(relFns, f)
             push(post, after)
             push(ca, contractTerm(f, after))
+            var pair = ""
+            var rhs = ""
+            if at() == "+" || at() == "-" {
+                pair = nextToken()
+                rhs = contractTerm(f, after)
+                ensure(!number(rhs) && !number(ca[len(ca)-1]), "expected two variables")
+            }
+            push(pairOp, pair)
+            push(pairTerm, rhs)
             ensure(relation(at()), "expected relation")
             let op = nextToken()
             push(cops, op)
@@ -383,6 +402,9 @@ fn signature(internal: bool) {
                 need(")")
                 push(cb, "#" + str(arr))
             } else { push(cb, contractTerm(f, after)) }
+            if pair != "" {
+                ensure((op == "<=" || op == ">=") && number(cb[len(cb)-1]), "expected signed pair bound")
+            }
             if !eat(",") { break }
         }
         push(moduleIR, "; contract-range " + str(start) + " " + str(offsets[pos]))
@@ -457,7 +479,7 @@ fn ordered(a: string, b: string, strict: bool): bool {
         if le(x, b) && (!strict || lt[i] || x != b) { return true }
         var j = 0
         while j < edgeCount {
-            if edgesOp[j] != "!=" && le(x, edgesA[j]) {
+            if edgesOp[j] != "dbm" && edgesOp[j] != "!=" && le(x, edgesA[j]) {
                 let y = edgesB[j]
                 let stronger = lt[i] || edgesOp[j] == "<" || x != edgesA[j]
                 var k = 0
@@ -510,16 +532,103 @@ fn substitute(f: int, s: string, actual: [string], res: string): string {
     if number(s) { return s }
     return actual[paramIndex(f, s)]
 }
+// 稀疏八边形约束：从有符号顶点 u 到 v 的权重 c 表示 u-v <= c。
+// 成对插入镜像边。与普通事实共用 edgeCount，出分支时同步回滚。
+fn signedKey(x: string, neg: bool): string {
+    if neg { return "~" + x }
+    return "+" + x
+}
+fn arc(a: string, b: string, c: int) {
+    recordEdge(a, "dbm", b)
+    while len(weights) < edgeCount { push(weights,0) }
+    weights[edgeCount-1] = c
+}
+fn pairBound(a: string, op: string, b: string, rel: string, limit: int, learn: bool): bool {
+    let neg = rel == ">="
+    let other = (op == "+") != neg
+    let src = signedKey(a, neg)
+    let dst = signedKey(b, other)
+    var cap = limit
+    if neg { cap = -limit }
+    if learn {
+        arc(src, dst, cap)
+        arc(signedKey(b,!other), signedKey(a,!neg), cap)
+        return true
+    }
+    // 常量调用按数学整数比较，不允许 i64 回绕使无效调用过关。
+    if number(a) && number(b) {
+        let x = int(a)
+        let y = int(b)
+        var z = x + y
+        if op == "-" { z = x - y }
+        if (op == "+" && y > 0 && z < x) || (op == "-" && y < 0 && z < x) { return neg }
+        if (op == "+" && y < 0 && z > x) || (op == "-" && y > 0 && z > x) { return !neg }
+        if neg { return z >= limit }
+        return z <= limit
+    }
+    return reachableBound(src,dst,cap)
+}
+fn reachableBound(src: string, dst: string, cap: int): bool {
+    let nodes: [string] = []
+    let dist: [int] = []
+    push(nodes,src)
+    push(dist,0)
+    var pass = 0
+    while pass <= edgeCount {
+        var changed = false
+        var i = 0
+        while i < edgeCount {
+            if edgesOp[i] == "dbm" {
+                var j = 0
+                while j < len(nodes) && nodes[j] != edgesA[i] { j += 1 }
+                if j < len(nodes) {
+                    let n = dist[j] + weights[i]
+                    if (weights[i] >= 0 && n >= dist[j]) || (weights[i] < 0 && n < dist[j]) {
+                        var k = 0
+                        while k < len(nodes) && nodes[k] != edgesB[i] { k += 1 }
+                        if k == len(nodes) {
+                            push(nodes,edgesB[i])
+                            push(dist,n)
+                            changed = true
+                        } else {
+                            if dist[k] > n {
+                                dist[k] = n
+                                changed = true
+                            }
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+        if !changed { break }
+        pass += 1
+    }
+    var k = 0
+    while k < len(nodes) {
+        if nodes[k] == dst { return dist[k] <= cap }
+        k += 1
+    }
+    return false
+}
 fn obligations(f: int, actual: [string], res: string, caller: bool) {
     var i = 0
     while i < len(relFns) {
         if relFns[i] == f && post[i] == (res != "") {
             let a = substitute(f, ca[i], actual, res)
             let b = substitute(f, cb[i], actual, res)
+            if pairOp[i] != "" {
+                let y = substitute(f, pairTerm[i], actual, res)
+                let ok = pairBound(a,pairOp[i],y,cops[i],int(b),post[i] == caller)
+                if post[i] { ensure(ok,"ensures unproved: " + funcs[f]) } else {
+                    ensure(ok,"requires unproved: " + funcs[f])
+                }
+            } else {
             if post[i] == caller { assume(a, cops[i], b) } else {
                 var what = "requires"
                 if post[i] { what = "ensures" }
                 ensure(proves(a, cops[i], b), what + " unproved: " + funcs[f] + " " + ca[i] + " " + cops[i] + " " + cb[i])
+            }
             }
         }
         i = i + 1
@@ -639,7 +748,7 @@ fn builtin(s: string, args: [int]): int {
     let x = ir[a]
     let t = tag[a]
     if s == "push" {
-        effect(2)
+        effect(8)
         ensure(n == 2, "push arity")
         typed(args[1], element(t))
         assume("0", "<", "size" + key[a])
@@ -964,11 +1073,11 @@ fn stmt(): bool {
         need("=")
         let rhs = expr(1)
         typed(rhs, element(kinds[idx]))
-        effect(2)
+        effect(16)
         put("call void @rt_set(i64 " + ir[a] + ", i64 " + ir[index] + ", i64 " + ir[rhs] + ")")
         return false
     }
-    if idx < globalCount { effect(2) }
+    if idx < globalCount { effect(4) }
     ensure(writable[idx], "immutable " + s)
     let op = nextToken()
     var v = 0

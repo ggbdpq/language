@@ -12,7 +12,7 @@ const runtime = join(home, 'runtime.c')
 const lower = join(home, 'lower.py')
 const values = join(home, 'values.cpp')
 const hash = data => createHash('sha256').update(data).digest('hex')
-const fingerprint = hash(Buffer.concat([core, ...[runtime, lower, join(home, 'typed.py'), values, import.meta.filename].map(f => readFileSync(f))]))
+const fingerprint = hash(Buffer.concat([core, ...[runtime, lower, join(home, 'typed.py'), values, join(home, "direct.c"), import.meta.filename].map(f => readFileSync(f))]))
 const flags = ['-O3', '-Wno-override-module']
 const cppFlags = [...flags, '-std=c++17', '-fwrapv', '-ffp-contract=off', '-fdebug-compilation-dir=.']
 const install = join(home, 'out', host)
@@ -46,6 +46,10 @@ function bootstrap(dir) {
     const one = stage(dir, 'stage0', zero)
     const two = stage(dir, 'stage1', one)
     if (!zero.length || !zero.equals(one) || !one.equals(two)) throw Error('bootstrap IR mismatch')
+    if (process.platform === 'darwin' && process.arch === 'arm64') {
+        run('clang', ['-O2', join(home, 'direct.c'), '-o', 'direct'], dir)
+        renameSync(join(dir, 'direct'), join(install, 'direct'))
+    }
     run('clang', ['-O3', '-c', runtime, '-o', 'runtime.o'], dir)
     run('clang++', ['-std=c++17', '-O2', '-c', values, '-o', 'values.o'], dir)
     // 只预编译固定标准库头，不复用用户 IR 或对象。
@@ -78,7 +82,7 @@ function compile(dir) {
     }
     let source
     try {
-        source = run(process.env.LANG_GO_PYTHON || 'python3', ['-I', '-X', 'utf8', lower], process.cwd(), undefined,
+        source = run(process.env.LANG_GO_PYTHON || 'python3', ['-I', '-S', '-X', 'utf8', lower], process.cwd(), undefined,
             { ...process.env, LANG_GO_PROOF_HOST: host })
     } catch (err) {
         if (diagnostic) throw Error(diagnostic + '\n' + err.message)
@@ -167,6 +171,22 @@ function frontend() {
 
 // 仅缓存最后一次成功链接。每次仍完整执行前端、导入和证明；键来自本次
 // 生成的 IR/C++ 和真实链接输入，而非用户目录中的时间戳或可执行文件。
+// arm64 对象直接交给系统链接器；退出 2 专门表示不支持的 IR。
+function directLink(dir, data, runtimeObject, dest) {
+    if (process.platform !== 'darwin' || process.arch !== 'arm64') return false
+    const r = spawnSync(join(install, 'direct'), [], { cwd: dir, input: data, timeout: 30000 })
+    if (r.error) throw r.error
+    if (r.status === 2) return false
+    if (r.status !== 0) throw Error(r.stderr.toString() || 'arm64 emission failed')
+    const obj = join(dir, 'main.o')
+    writeFileSync(obj, r.stdout)
+    const sdk = run('/usr/bin/xcrun', ['--show-sdk-path'], dir).toString().trim()
+    const version = process.env.MACOSX_DEPLOYMENT_TARGET || run('/usr/bin/sw_vers', ['-productVersion'], dir).toString().trim()
+    run('/usr/bin/ld', ['-arch', 'arm64', '-syslibroot', sdk, '-platform_version', 'macos',
+        version, version, obj, runtimeObject, '-lSystem', '-o', dest], dir)
+    return true
+}
+
 function cachedLink(dir, tool, data, objects, cpp) {
     const dest = join(dir, 'main' + suffix)
     const cache = join(install, 'last-link')
@@ -191,9 +211,11 @@ function cachedLink(dir, tool, data, objects, cpp) {
             }
         }
     }
-    const file = join(dir, 'main.ll')
-    writeFileSync(file, cpp ? typedIR(dir, data) : data)
-    run(tool, [...flags, file, ...objects, '-o', dest], dir)
+    if (tool !== 'clang' || !directLink(dir, data, objects[0], dest)) {
+        const file = join(dir, 'main.ll')
+        writeFileSync(file, cpp ? typedIR(dir, data) : data)
+        run(tool, [...flags, file, ...objects, '-o', dest], dir)
+    }
     if (key) {
         const temp = mkdtempSync(join(install, '.link-'))
         try {
