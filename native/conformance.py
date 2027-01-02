@@ -3,6 +3,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path
+import os
 import json
 import re
 import shutil
@@ -15,6 +16,17 @@ from verify import CLI, EXE, HERE, IMPL
 sys.path.insert(0, str(IMPL / "python/src"))
 from lang_py.conformance.manifest import parse_manifest
 from lang_py.contract.rules import rule_of
+
+
+def build(command, root, target):
+    env = None
+    if target == "native" and os.getenv("LANG_GO_ARM64_STRICT") == "1":
+        if os.getenv("LANG_GO_ARM64") != "1":
+            raise RuntimeError("strict conformance requires LANG_GO_ARM64=1")
+        command = [shutil.which(str(command[0])) or command[0], *command[1:]]
+        env = dict(os.environ, PATH=str(root / "empty-path"))
+    return subprocess.run([*command, "build", target], cwd=root, env=env,
+                          capture_output=True, timeout=120)
 
 
 def diagnostic_key(d):
@@ -43,7 +55,7 @@ def check_diagnostics(command, root, expect):
     # 前端正确不代表原生构建正确。两条路径都要拒绝，并完整报告所有码和行。
     expected = sorted((code, line) for code, _, _, line in want)
     for target in ("llvm", "native"):
-        r = subprocess.run([*command, "build", target], cwd=root, capture_output=True, timeout=120)
+        r = build(command, root, target)
         pairs = re.findall(r"^第(\d+)行: \[(E\d{4})\]", r.stderr.decode(), re.MULTILINE)
         actual = sorted((code, int(line)) for line, code in pairs)
         if r.returncode != 1 or r.stdout or actual != expected:
@@ -67,9 +79,14 @@ def check(host, source, case):
             shutil.copyfile(f, dest)
         if case.mode == "check":
             return check_diagnostics(CLI[host], root, case.expect)
-        for target in ("llvm", "native"):
-            cmd = [*CLI[host], "build", target]
-            r = subprocess.run(cmd, cwd=root, capture_output=True, timeout=120)
+        strict = os.getenv("LANG_GO_ARM64_STRICT") == "1"
+        for target in (("native", "llvm") if strict else ("llvm", "native")):
+            r = build(CLI[host], root, target)
+            if strict and target == "native":
+                if r.stderr or (root / "out/main.ll").exists():
+                    raise RuntimeError(("strict native", r.returncode, r.stderr))
+                subprocess.run(["/usr/bin/codesign", "--verify", "--strict", root / "out/main"],
+                               check=True, capture_output=True, timeout=10)
             if r.returncode:
                 raise RuntimeError((target, r.returncode, r.stdout, r.stderr))
         ir = (root / "out/main.ll").read_bytes()

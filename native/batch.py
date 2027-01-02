@@ -41,7 +41,7 @@ def main(host, roots):
         raise ValueError("usage: batch.py HOST DIR [DIR ...]")
     install = HOME / "out" / host
     stamp = hashlib.sha256()
-    for name in ("compiler.lang-go", "runtime.c", "lower.py", "typed.py", "values.cpp", "direct.c", "driver.mjs"):
+    for name in ("compiler.lang-go", "runtime.c", "lower.py", "typed.py", "values.cpp", "direct.c", "arm64.go", "../impls/go/armfront/lower.go", "driver.mjs"):
         stamp.update((HOME / name).read_bytes())
     if (install / "stamp").read_text() != stamp.hexdigest():
         raise ValueError("bootstrap required")

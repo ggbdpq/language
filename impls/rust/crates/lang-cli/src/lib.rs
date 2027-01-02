@@ -51,6 +51,9 @@ pub fn cli_main(args: &[String]) -> i32 {
             return 1;
         }
         return match std::env::current_exe().and_then(|exe| {
+            if mode == "native" && std::env::var("LANG_GO_ARM64").as_deref() == Ok("1") {
+                return std::process::Command::new(home.join("out/rust/arm64")).status();
+            }
             std::process::Command::new("node")
                 .arg(home.join("driver.mjs"))
                 .args(["rust", mode])

@@ -87,6 +87,10 @@ func runNative(mode string) int {
 		return 1
 	}
 
+	if mode == scalarNative && os.Getenv("LANG_GO_ARM64") == "1" {
+		return runArm(realHome)
+	}
+
 	if handled, err := scalarBuild(realHome, mode); handled {
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)

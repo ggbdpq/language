@@ -100,6 +100,8 @@ def main() -> int:
             print("请设置 LANG_GO_NATIVE_HOME 为 native 绝对路径", file=sys.stderr)
             return 1
         try:
+            if mode == "native" and os.getenv("LANG_GO_ARM64") == "1":
+                return subprocess.run([os.path.join(home, "out", "python", "arm64")], check=False).returncode
             return subprocess.run([
                 "node", os.path.join(home, "driver.mjs"), "python", mode, sys.executable,
                 "-c", "from lang_py.cli.main import main; raise SystemExit(main())",

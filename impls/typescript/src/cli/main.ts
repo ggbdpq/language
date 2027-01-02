@@ -79,7 +79,9 @@ async function main(): Promise<number> {
       console.error("请设置 LANG_GO_NATIVE_HOME 为 native 绝对路径");
       return 1;
     }
-    const r = spawnSync(process.execPath, [path.join(home, "driver.mjs"), "typescript", mode,
+    const r = mode === "native" && process.env["LANG_GO_ARM64"] === "1"
+      ? spawnSync(path.join(home, "out", "typescript", "arm64"), [], { stdio: "inherit" })
+      : spawnSync(process.execPath, [path.join(home, "driver.mjs"), "typescript", mode,
       process.execPath, process.argv[1]!], { stdio: "inherit" });
     if (r.error) console.error(r.error.message);
     return r.status ?? 1;

@@ -56,12 +56,17 @@ public static class CliApp
                 Console.Error.WriteLine("请设置 LANG_GO_NATIVE_HOME 为 native 绝对路径");
                 return 1;
             }
-            var info = new System.Diagnostics.ProcessStartInfo("node") { UseShellExecute = false };
-            info.ArgumentList.Add(Path.Combine(home, "driver.mjs"));
-            info.ArgumentList.Add("csharp");
-            info.ArgumentList.Add(mode);
-            info.ArgumentList.Add("dotnet");
-            info.ArgumentList.Add(typeof(CliApp).Assembly.Location);
+            var arm = mode == "native" && Environment.GetEnvironmentVariable("LANG_GO_ARM64") == "1";
+            var tool = arm ? Path.Combine(home, "out", "csharp", "arm64") : "node";
+            var info = new System.Diagnostics.ProcessStartInfo(tool) { UseShellExecute = false };
+            if (!arm)
+            {
+                info.ArgumentList.Add(Path.Combine(home, "driver.mjs"));
+                info.ArgumentList.Add("csharp");
+                info.ArgumentList.Add(mode);
+                info.ArgumentList.Add("dotnet");
+                info.ArgumentList.Add(typeof(CliApp).Assembly.Location);
+            }
             try
             {
                 using var process = System.Diagnostics.Process.Start(info);

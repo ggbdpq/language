@@ -85,3 +85,29 @@ fn positive(x: int): int requires x >= 1 ensures result > 0 {
 - 对静态布局程序可从仓库根运行 `python3 -I -S native/batch.py go DIR1 DIR2`，第二个位置参数选择已自举的宿主（go、typescript、python、rust、csharp）。每批只启动一次 Python，逐目录重新检查并编译，不缓存用户语义。普通输入不启动 Node；含契约的模块保留原证明流程。每个目录单独原子发布，失败即停止，已完成目录不撤销。动态装箱和纯标量请用标准 CLI。该入口不使用链接缓存。
 - `requires x - y <= 3, y + z <= 7` 可推出 `x + z <= 10`。有符号变量对支持加减、上界或下界与整数常量，采用带镜像边的稀疏差分约束，按需松弛，不把溢出的路径权重当作证据。约束表示数学整数上的关系，不改变表达式的机器整数语义。未实现完整八边形强闭包。
 - STATE 细分为 READ（可变全局读取）、WRITE（全局赋值）、APPEND（追加）、UPDATE（数组元素写入），可组合，复合全局赋值需要 READ 和 WRITE。仍通过调用图检查传递效果。执行 `python3 native/test_p3.py` 覆盖证明边界、越权拒绝、线程多轮复用、批处理隔离和宿主相关对象测试。
+
+## Darwin ARM64 独立构建与整数紧闭包
+
+Apple Silicon 上先按原流程自举五套工具。自举还需要 Go（构建 [arm64.go](../native/arm64.go)）和 Clang（构建本机运行时目标文件）。在程序目录执行：
+
+```sh
+LANG_GO_ARM64=1 lang-go build native
+LANG_GO_ARM64=1 LANG_GO_ARM64_STRICT=1 lang-go build native
+```
+
+- 五套入口均识别这两个变量。第一条优先直接生成，核心语法不支持或需要静态数据重定位时回到原后端。第二条禁止回退。证明失败、未解析符号、重定位、签名和链接错误都不能回退。失败不发布新文件，旧产物不能作为成功证据。其他平台和追求运行速度时用默认 LLVM 路径。
+- 严格模式直接执行各自的自举核心，以规范化 IR 文本作为内部接口，不启动 Node、Python、Go 工具链、LLVM、Clang、as 或 ld。TypeScript 和 Python 的宿主 CLI 自身仍需对应解释器。可直接运行已安装的 `native/out/宿主/arm64`。程序仍使用 macOS 的 dyld 和 libSystem；独立链接器直接为新产物写入 ad hoc SHA-256 签名，系统 codesign 只用于测试验签。自举、签名、宿主和生成程序的依赖须分开统计。
+- 自研链接器处理配套运行时对象、字符串常量与全局数据。除 BRANCH26、PAGE21、PAGEOFF12、GOT 和 ADDEND 外，使用 ADR 寻址静态数据。函数最多使用 8 个参数寄存器（装箱函数的环境占用一个）、4096 个栈槽，文本段小于 1 MiB。仅在基本块内复用 x0 的结果；不是通用目标文件链接器。
+- 非契约程序用同一 Go 语义管线检查，扩展类型由 [armfront](../impls/go/armfront/lower.go) 把 Core IR 降到自举核心，非解释执行。闭包捕获 cell，Channel 使用现有装箱运行时的 FIFO 协作调度，不等于默认类型化后端的并行线程池。装箱程序额外依赖自举期用 Clang++ 编译、按指纹安装在 native/out 的 values 动态库（绝对路径，不能只搬走可执行文件）。严格构建不缓存链接结果。
+- 自举核心处理非空同类型标量数组字面量和数组 for-in，循环进入时取一次长度，迭代时读取当前元素。证明按依赖顺序合并目录与文件，拒绝循环和符号链接。证明失败不会转入装箱路径。
+- 双变量契约按需从当前有效事实建立带相反顶点的差分矩阵，执行最短路径松弛，并对查询项用向下取整的整数紧闭包加强。超过 64 个身份（含常量和零）、不可表示的权重或矛盾时保守拒绝。分支回滚只保留有效边，重绑定使用新值身份。可变内容的全局数组即使绑定为 let，访问也要求 READ；调用链和递归按效果不动点传播。
+- 自举后，在仓库根目录执行以下门禁。conformance 单独在空 PATH 下先构建并验签原生程序；build llvm 是独立的 IR 一致性检查，不用于生成严格模式可执行文件。扩展测试仍要使用各目标自己的工具链。
+
+```sh
+export LANG_GO_ARM64=1 LANG_GO_ARM64_STRICT=1
+for test in conformance test_frontend test_parallel test_next test_p3 test_p4; do
+  python3 "native/$test.py" || exit 1
+done
+```
+
+- 运行 `python3 native/test_p4.py`。在 macOS ARM64 另测清空 PATH 的严格路径、可执行文件签名、运行时失败和失败不覆盖；自动模式的通过数不能当作严格路径覆盖数。

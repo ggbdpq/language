@@ -12,7 +12,7 @@ const runtime = join(home, 'runtime.c')
 const lower = join(home, 'lower.py')
 const values = join(home, 'values.cpp')
 const hash = data => createHash('sha256').update(data).digest('hex')
-const fingerprint = hash(Buffer.concat([core, ...[runtime, lower, join(home, 'typed.py'), values, join(home, "direct.c"), import.meta.filename].map(f => readFileSync(f))]))
+const fingerprint = hash(Buffer.concat([core, ...[runtime, lower, join(home, 'typed.py'), values, join(home, "direct.c"), join(home, 'arm64.go'), join(home, '../impls/go/armfront/lower.go'), import.meta.filename].map(f => readFileSync(f))]))
 const flags = ['-O3', '-Wno-override-module']
 const cppFlags = [...flags, '-std=c++17', '-fwrapv', '-ffp-contract=off', '-fdebug-compilation-dir=.']
 const install = join(home, 'out', host)
@@ -47,6 +47,12 @@ function bootstrap(dir) {
     const two = stage(dir, 'stage1', one)
     if (!zero.length || !zero.equals(one) || !one.equals(two)) throw Error('bootstrap IR mismatch')
     if (process.platform === 'darwin' && process.arch === 'arm64') {
+        run('clang', ['-O3', '-DLANG_ARM64', '-c', runtime, '-o', 'arm-runtime.o'], dir)
+        run('go', ['build', '-C', join(home, '../impls/go'), '-trimpath', '-o', join(dir, 'arm64'), join(home, 'arm64.go')], dir)
+        const library = 'values-' + fingerprint + '.dylib'
+        run('clang++', [...cppFlags, '-dynamiclib', '-install_name', '@rpath/' + library, values, '-o', library], dir)
+        renameSync(join(dir, library), join(home, 'out', library))
+        for (const file of ['arm64', 'arm-runtime.o']) renameSync(join(dir, file), join(install, file))
         run('clang', ['-O2', join(home, 'direct.c'), '-o', 'direct'], dir)
         renameSync(join(dir, 'direct'), join(install, 'direct'))
     }

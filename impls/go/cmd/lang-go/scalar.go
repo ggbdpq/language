@@ -49,7 +49,7 @@ func scalarCompiler(home string) (string, error) {
 	install := filepath.Join(home, "out", "go")
 	hash := sha256.New()
 
-	for _, part := range []string{"compiler.lang-go", "runtime.c", "lower.py", "typed.py", "values.cpp", "direct.c", "driver.mjs"} {
+	for _, part := range []string{"compiler.lang-go", "runtime.c", "lower.py", "typed.py", "values.cpp", "direct.c", "arm64.go", "../impls/go/armfront/lower.go", "driver.mjs"} {
 		data, readErr := os.ReadFile(filepath.Join(home, part)) // #nosec G304 G703 -- fixed manifest inside validated home
 		if readErr != nil {
 			return "", readErr
@@ -173,4 +173,31 @@ func scalarInput() ([]byte, error) {
 	}
 
 	return input, nil
+}
+
+func runArm(home string) int {
+	tool := filepath.Join(home, "out", "go", "arm64")
+
+	resolved, err := filepath.EvalSymlinks(tool)
+	if err != nil || resolved != tool {
+		fmt.Fprintln(os.Stderr, "arm64: bootstrap required")
+		return 1
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, tool) // #nosec G204 G702 -- fixed executable in validated native installation
+	cmd.Stdout = os.Stdout
+
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		if cmd.ProcessState == nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+
+		return 1
+	}
+
+	return 0
 }

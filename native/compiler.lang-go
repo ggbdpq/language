@@ -43,6 +43,7 @@ var edgesA: [string] = []
 var edgesB: [string] = []
 var edgesOp: [string] = []
 var weights: [int] = []
+var signs: [int] = []
 var edgeCount = 0
 var pairOp: [string] = []
 var pairTerm: [string] = []
@@ -285,7 +286,7 @@ fn declareVar(s: string, t: string, mut: bool, v: int) {
 }
 fn loadVar(idx: int): int {
     ensure(idx >= 0, "unknown variable")
-    if idx < globalCount && writable[idx] { effect(2) }
+    if idx < globalCount && (writable[idx] || arrayType(kinds[idx])) { effect(2) }
     let v = value(kinds[idx], readSlot(mem[idx]))
     if idx >= globalCount || !writable[idx] { key[v] = keys[idx] }
     return v
@@ -534,25 +535,26 @@ fn substitute(f: int, s: string, actual: [string], res: string): string {
 }
 // 稀疏八边形约束：从有符号顶点 u 到 v 的权重 c 表示 u-v <= c。
 // 成对插入镜像边。与普通事实共用 edgeCount，出分支时同步回滚。
-fn signedKey(x: string, neg: bool): string {
-    if neg { return "~" + x }
-    return "+" + x
-}
-fn arc(a: string, b: string, c: int) {
+fn arc(a: string, b: string, c: int, na: bool, nb: bool) {
     recordEdge(a, "dbm", b)
-    while len(weights) < edgeCount { push(weights,0) }
+    while len(weights) < edgeCount {
+        push(weights,0)
+        push(signs,0)
+    }
     weights[edgeCount-1] = c
+    var mask = 0
+    if na { mask = 1 }
+    if nb { mask += 2 }
+    signs[edgeCount-1] = mask
 }
 fn pairBound(a: string, op: string, b: string, rel: string, limit: int, learn: bool): bool {
     let neg = rel == ">="
     let other = (op == "+") != neg
-    let src = signedKey(a, neg)
-    let dst = signedKey(b, other)
     var cap = limit
     if neg { cap = -limit }
     if learn {
-        arc(src, dst, cap)
-        arc(signedKey(b,!other), signedKey(a,!neg), cap)
+        arc(a,b,cap,neg,other)
+        arc(b,a,cap,!other,!neg)
         return true
     }
     // 常量调用按数学整数比较，不允许 i64 回绕使无效调用过关。
@@ -566,50 +568,118 @@ fn pairBound(a: string, op: string, b: string, rel: string, limit: int, learn: b
         if neg { return z >= limit }
         return z <= limit
     }
-    return reachableBound(src,dst,cap)
+    return strongBound(a,b,neg,other,cap)
 }
-fn reachableBound(src: string, dst: string, cap: int): bool {
+// 两个相邻顶点表示 +x/-x。按查询重建：分支回滚、重新赋值不复用闭包。
+fn vertex(nodes: [string], x: string): int {
+    var i = 0
+    while i < len(nodes) {
+        if nodes[i] == x { return i * 2 }
+        i += 1
+    }
+    push(nodes,x)
+    return i * 2
+}
+fn tighten(d: [int], ix: int, v: int) {
+    if v < d[ix] { d[ix] = v }
+}
+fn combine(d: [int], ix: int, x: int, y: int) {
+    if x == 9223372036854775807 || y == 9223372036854775807 { return }
+    let z = x + y
+    if (y >= 0 && z >= x) || (y < 0 && z < x) { tighten(d,ix,z) }
+}
+fn strongBound(a: string, b: string, na: bool, nb: bool, cap: int): bool {
     let nodes: [string] = []
-    let dist: [int] = []
-    push(nodes,src)
-    push(dist,0)
-    var pass = 0
-    while pass <= edgeCount {
-        var changed = false
-        var i = 0
-        while i < edgeCount {
+    let zero = vertex(nodes,"0")
+    var src = vertex(nodes,a)
+    var dst = vertex(nodes,b)
+    if na { src += 1 }
+    if nb { dst += 1 }
+    var i = 0
+    while i < edgeCount {
+        if edgesOp[i] != "!=" {
+            vertex(nodes,edgesA[i])
+            vertex(nodes,edgesB[i])
+        }
+        if len(nodes) > 64 { return false }
+        i += 1
+    }
+    let n = len(nodes) * 2
+    let d: [int] = []
+    i = 0
+    while i < n*n {
+        push(d,9223372036854775807)
+        i += 1
+    }
+    i = 0
+    while i < n {
+        d[i*n+i] = 0
+        if number(nodes[i/2]) {
+            let v = int(nodes[i/2])
+            if v != -9223372036854775807 - 1 {
+                tighten(d,i*n+zero,v)
+                tighten(d,zero*n+i,-v)
+                tighten(d,(i+1)*n+zero,-v)
+                tighten(d,zero*n+i+1,v)
+            }
+        }
+        i += 2
+    }
+    i = 1
+    while i < n {
+        d[i*n+i] = 0
+        i += 2
+    }
+    i = 0
+    while i < edgeCount {
+        if edgesOp[i] != "!=" {
+            var x = vertex(nodes,edgesA[i])
+            var y = vertex(nodes,edgesB[i])
+            var cost = 0
             if edgesOp[i] == "dbm" {
+                x += signs[i] & 1
+                y += signs[i] >> 1
+                cost = weights[i]
+            }
+            if edgesOp[i] == "<" { cost = -1 }
+            tighten(d,x*n+y,cost)
+            tighten(d,(y ^ 1)*n+(x ^ 1),cost)
+        }
+        i += 1
+    }
+    var k = 0
+    while k < n {
+        i = 0
+        while i < n {
+            if d[i*n+k] != 9223372036854775807 {
                 var j = 0
-                while j < len(nodes) && nodes[j] != edgesA[i] { j += 1 }
-                if j < len(nodes) {
-                    let n = dist[j] + weights[i]
-                    if (weights[i] >= 0 && n >= dist[j]) || (weights[i] < 0 && n < dist[j]) {
-                        var k = 0
-                        while k < len(nodes) && nodes[k] != edgesB[i] { k += 1 }
-                        if k == len(nodes) {
-                            push(nodes,edgesB[i])
-                            push(dist,n)
-                            changed = true
-                        } else {
-                            if dist[k] > n {
-                                dist[k] = n
-                                changed = true
-                            }
-                        }
-                    }
+                while j < n {
+                    combine(d,i*n+j,d[i*n+k],d[k*n+j])
+                    j += 1
                 }
             }
             i += 1
         }
-        if !changed { break }
-        pass += 1
-    }
-    var k = 0
-    while k < len(nodes) {
-        if nodes[k] == dst { return dist[k] <= cap }
         k += 1
     }
-    return false
+    // 整数紧闭包：有符号右移向下取整，不能用向零截断的除法。
+    i = 0
+    while i < n {
+        if d[i*n+i] < 0 { return false }
+        let u = d[i*n+(i ^ 1)]
+        let v = d[(i ^ 1)*n+i]
+        if u != 9223372036854775807 && v != 9223372036854775807 {
+            if (u >> 1) + (v >> 1) < 0 { return false }
+        }
+        i += 1
+    }
+    let left = d[src*n+(src ^ 1)]
+    let right = d[(dst ^ 1)*n+dst]
+    if left != 9223372036854775807 && right != 9223372036854775807 {
+        combine(d,src*n+dst,left >> 1,right >> 1)
+    }
+    let answer = d[src*n+dst]
+    return answer != 9223372036854775807 && answer <= cap
 }
 fn obligations(f: int, actual: [string], res: string, caller: bool) {
     var i = 0
@@ -868,6 +938,20 @@ fn prefix(): int {
         if number(key[v]) { key[r] = str(-int(key[v])) }
         return r
     }
+    if s == "[" && at() != "]" {
+        let arr = register("call i64 @rt_new()")
+        var kind = ""
+        while true {
+            let item = expr(1)
+            if kind == "" { kind = tag[item] }
+            ensure(kind == "int" || kind == "bool" || kind == "string", "expected scalar element")
+            typed(item,kind)
+            put("call void @array_push(i64 " + arr + ", i64 " + ir[item] + ")")
+            if eat("]") { break }
+            need(",")
+        }
+        return value("[" + kind + "]",arr)
+    }
     if !ident(s[0]) || s == "true" || s == "false" { return atomConst(s) }
     if eat("(") { return callFn(s) }
     let v = loadVar(lookup(s))
@@ -988,9 +1072,18 @@ fn rangeLoop() {
     let name = nextToken()
     ensure(ident(name[0]), "expected loop variable")
     need("in")
-    let lo = expr(1)
-    need("..")
-    let hi = expr(1)
+    let seq = expr(1)
+    let array = arrayType(tag[seq])
+    var lo = seq
+    var hi = seq
+    if array {
+        element(tag[seq])
+        lo = value("int","0")
+        hi = value("int",register("call i64 @rt_size(i64 " + ir[seq] + ")"))
+    } else {
+        need("..")
+        hi = expr(1)
+    }
     typed(lo, "int")
     typed(hi, "int")
     let id = fresh()
@@ -998,7 +1091,9 @@ fn rangeLoop() {
     let limit = len(names)
     forget(limit)
     depth = depth + 1
-    declareVar(name, "int", false, lo)
+    var counter = name
+    if array { counter = "$index" + id }
+    declareVar(counter, "int", false, lo)
     keys[limit] = "iter" + id
     jump("head" + id)
     put("head" + id + ":")
@@ -1006,6 +1101,11 @@ fn rangeLoop() {
     let cond = binary(item, "<", hi)
     branch(cond, "body" + id, "done" + id)
     put("body" + id + ":")
+    if array {
+        let v = register("call i64 @array_proved(i64 " + ir[seq] + ", i64 " + ir[item] + ")")
+        let kind = element(tag[seq])
+        declareVar(name,kind,false,value(kind,v))
+    }
     assume(key[lo], "<=", key[item])
     branchFact(cond, true)
     if loopDepth == len(looping) { push(looping, id) } else { looping[loopDepth] = id }
@@ -1017,6 +1117,7 @@ fn rangeLoop() {
     jump("head" + id)
     put("done" + id + ":")
     names[limit] = ""
+    if array { names[limit+1] = "" }
     depth = depth - 1
     edgeCount = mark
     forget(limit)

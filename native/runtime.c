@@ -83,7 +83,7 @@ Word *rt_grow(Word *old, Word capacity) {
     return data;
 }
 
-#ifdef LANG_COMPILER
+#if defined(LANG_COMPILER) || defined(LANG_ARM64)
 // 自举入口向源字符数组追加数据。
 static void rt_push(Word a, Word v) {
     Array *buf = (Array *)a;
@@ -99,6 +99,11 @@ static Word *item(Word a, Word index) {
     if (index < 0 || index >= rt_size(a)) rt_bounds();
     return ((Array *)a)->data + index;
 }
+#ifdef LANG_ARM64
+void array_push(Word a, Word v) { rt_push(a, v); }
+Word array_get(Word a, Word i) { return *item(a, i); }
+Word array_proved(Word a, Word i) { return *item(a, i); }
+#endif
 void rt_set(Word a, Word index, Word v) { *item(a, index) = v; }
 Word rt_len(Word s) { return (Word)strlen((char *)s); }
 Word rt_cmp(Word a, Word b) { return strcmp((char *)a, (char *)b); }
